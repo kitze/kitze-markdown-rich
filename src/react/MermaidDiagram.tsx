@@ -14,6 +14,7 @@ import {
   type MermaidInitConfig,
   type MermaidLoader,
   type MermaidThemeMode,
+  type SafeMermaidInitConfig,
 } from "./mermaid-runtime";
 import { cx } from "./utils";
 
@@ -74,8 +75,8 @@ export interface MermaidDiagramProps
   lazy?: boolean;
   /** Label for the render trigger button when `lazy` is `true`. @default "Render Mermaid diagram" */
   lazyLabel?: React.ReactNode;
-  /** Additional Mermaid initialization options merged safely over defaults. */
-  mermaidConfig?: MermaidInitConfig;
+  /** Additional Mermaid initialization options merged safely under strict defaults. */
+  mermaidConfig?: SafeMermaidInitConfig;
   /** Custom loading indicator rendered while Mermaid is loading or rendering. */
   loadingFallback?: React.ReactNode;
   /** Custom error renderer receiving the Error and raw diagram source. */
@@ -200,14 +201,15 @@ export function MermaidDiagram({
             const mergedConfig: MermaidInitConfig = {
               startOnLoad: false,
               suppressErrorRendering: true,
-              securityLevel: "strict",
               maxTextSize: maxSourceLength,
               maxEdges: 500,
               theme: "base",
               ...mermaidConfig,
+              securityLevel: "strict",
+              htmlLabels: false,
               flowchart: {
-                htmlLabels: false,
                 ...(mermaidConfig?.flowchart ?? {}),
+                htmlLabels: false,
               },
               themeVariables: {
                 ...baseThemeVariables,

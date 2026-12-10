@@ -27,9 +27,9 @@ import {
   type MermaidDiagramClassNames,
 } from "./MermaidDiagram";
 import type {
-  MermaidInitConfig,
   MermaidLoader,
   MermaidThemeMode,
+  SafeMermaidInitConfig,
 } from "./mermaid-runtime";
 import {
   transformRichTextChildren,
@@ -152,7 +152,7 @@ export interface MarkdownRichProps
   /** Custom Mermaid render queue forwarded to `<MermaidDiagram />`. */
   mermaidQueue?: MermaidRenderQueue;
   /** Extra Mermaid config forwarded to `<MermaidDiagram />`. */
-  mermaidConfig?: MermaidInitConfig;
+  mermaidConfig?: SafeMermaidInitConfig;
   /** Additional remark plugins appended after `remark-gfm`. */
   remarkPlugins?: Options["remarkPlugins"];
   /** Additional rehype plugins forwarded to `react-markdown`. */

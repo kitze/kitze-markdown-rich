@@ -14,6 +14,7 @@ import {
   MermaidNotInstalledError,
   type MermaidApi,
   type MermaidInitConfig,
+  type SafeMermaidInitConfig,
 } from "../mermaid-runtime";
 
 describe("MermaidDiagram", () => {
@@ -62,6 +63,62 @@ describe("MermaidDiagram", () => {
     expect(svgWrapper?.innerHTML).toContain("Hello");
     expect(svgWrapper?.innerHTML).not.toContain("<script");
     expect(svgWrapper?.innerHTML).not.toContain("onload");
+  });
+
+  it("cannot be overridden out of strict securityLevel or htmlLabels=false via mermaidConfig", async () => {
+    const initialize = vi.fn();
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize,
+      render: vi.fn().mockResolvedValue({ svg: "<svg><text>Strict</text></svg>" }),
+    }));
+
+    // Compile-time guard: securityLevel and htmlLabels are omitted from SafeMermaidInitConfig.
+    const _disallowedSecurity: SafeMermaidInitConfig = {
+      // @ts-expect-error securityLevel must not be caller-configurable
+      securityLevel: "loose",
+    };
+    const _disallowedHtmlLabels: SafeMermaidInitConfig = {
+      // @ts-expect-error htmlLabels must not be caller-configurable
+      htmlLabels: true,
+    };
+    const _disallowedFlowchartHtmlLabels: SafeMermaidInitConfig = {
+      flowchart: {
+        // @ts-expect-error flowchart.htmlLabels must not be caller-configurable
+        htmlLabels: true,
+      },
+    };
+    void _disallowedSecurity;
+    void _disallowedHtmlLabels;
+    void _disallowedFlowchartHtmlLabels;
+
+    // Runtime guard: even untyped/cast callers cannot downgrade strict settings.
+    const maliciousConfig = {
+      securityLevel: "loose",
+      htmlLabels: true,
+      flowchart: {
+        htmlLabels: true,
+        curve: "basis",
+      },
+    } as unknown as SafeMermaidInitConfig;
+
+    const { container } = render(
+      <MermaidDiagram
+        code={"graph TD\n  A --> B"}
+        loadMermaid={loadMermaid}
+        mermaidConfig={maliciousConfig}
+      />,
+    );
+
+    await waitFor(() => {
+      const figure = container.querySelector("[data-kitze-md-mermaid]");
+      expect(figure?.getAttribute("data-kitze-md-mermaid-state")).toBe("ready");
+    });
+
+    const config = initialize.mock.calls[0]?.[0] as MermaidInitConfig;
+    expect(config.securityLevel).toBe("strict");
+    expect(config.htmlLabels).toBe(false);
+    expect(config.flowchart?.htmlLabels).toBe(false);
+    expect(config.flowchart?.curve).toBe("basis");
   });
 
   it("does not load mermaid in lazy mode until user clicks trigger", async () => {

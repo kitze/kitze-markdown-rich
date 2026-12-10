@@ -7,6 +7,7 @@ export type ResolvedMermaidTheme = "light" | "dark";
 
 export interface MermaidInitConfig {
   securityLevel?: "strict" | "loose" | "antiscript" | "sandbox";
+  htmlLabels?: boolean;
   startOnLoad?: boolean;
   suppressErrorRendering?: boolean;
   theme?: string;
@@ -17,6 +18,27 @@ export interface MermaidInitConfig {
   sequence?: Record<string, unknown>;
   [key: string]: unknown;
 }
+
+/**
+ * Caller-supplied Mermaid configuration accepted by `<MermaidDiagram />` and
+ * `<MarkdownRich />`. Omits `securityLevel` and `htmlLabels` (both top-level
+ * and inside `flowchart`) so strict sandboxing cannot be overridden.
+ */
+export type SafeMermaidInitConfig = Omit<
+  MermaidInitConfig,
+  "securityLevel" | "htmlLabels" | "flowchart"
+> & {
+  startOnLoad?: boolean;
+  suppressErrorRendering?: boolean;
+  theme?: string;
+  themeVariables?: Record<string, string>;
+  maxTextSize?: number;
+  maxEdges?: number;
+  flowchart?: Record<string, unknown> & { htmlLabels?: never };
+  sequence?: Record<string, unknown>;
+  securityLevel?: never;
+  htmlLabels?: never;
+};
 
 export interface MermaidRenderOutput {
   svg: string;

@@ -1,6 +1,6 @@
 {
   "name": "@kitze/markdown-rich",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Framework-agnostic React 19 rich Markdown renderer with GFM, XSS URL sanitization, copyable code blocks, pretty links, mentions/hashtags, excerpts, and zero-KB optional Mermaid diagrams",
   "type": "module",
   "sideEffects": false,

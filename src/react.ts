@@ -32,6 +32,7 @@ export type {
   MermaidRenderOutput,
   MermaidThemeMode,
   ResolvedMermaidTheme,
+  SafeMermaidInitConfig,
 } from "./react/mermaid-runtime";
 
 export { MarkdownExcerpt } from "./react/MarkdownExcerpt";
