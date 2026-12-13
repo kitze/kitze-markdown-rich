@@ -94,6 +94,35 @@ function safeDecode(value: string): string {
   }
 }
 
+function safeSliceByCodeUnits(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) {
+    return "";
+  }
+  if (text.length <= maxUnits) {
+    return text;
+  }
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const segmenter = new Intl.Segmenter(undefined, {
+      granularity: "grapheme",
+    });
+    let end = 0;
+    for (const { segment, index } of segmenter.segment(text)) {
+      const nextEnd = index + segment.length;
+      if (nextEnd > maxUnits) {
+        break;
+      }
+      end = nextEnd;
+    }
+    return text.slice(0, end);
+  }
+  let end = maxUnits;
+  const lastUnit = text.charCodeAt(end - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function truncateMiddleOrEnd(text: string, maxLength: number): string {
   if (maxLength <= 0 || text.length <= maxLength) {
     return text;
@@ -101,7 +130,7 @@ function truncateMiddleOrEnd(text: string, maxLength: number): string {
   if (maxLength === 1) {
     return "…";
   }
-  return `${text.slice(0, maxLength - 1).replace(/[/\-_.\s]+$/u, "")}…`;
+  return `${safeSliceByCodeUnits(text, maxLength - 1).replace(/[/\-_.\s]+$/u, "")}…`;
 }
 
 /**

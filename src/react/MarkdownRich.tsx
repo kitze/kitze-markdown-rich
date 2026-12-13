@@ -177,6 +177,627 @@ interface CodeChildProps {
   "data-mermaid-budget-exceeded"?: string;
 }
 
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/iu;
+
+function extractPlainTextOnly(node: React.ReactNode): string | null {
+  if (typeof node === "string") {
+    return node;
+  }
+  if (typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    let out = "";
+    for (const child of node) {
+      if (child === null || child === undefined || typeof child === "boolean") {
+        continue;
+      }
+      const part = extractPlainTextOnly(child);
+      if (part === null) {
+        return null;
+      }
+      out += part;
+    }
+    return out;
+  }
+  return null;
+}
+
+interface MarkdownRichContextValue {
+  classNames?: MarkdownRichClassNames;
+  sanitizeUrlOptions?: SanitizeUrlOptions;
+  externalLinksNewTab: boolean;
+  prettyLinks: boolean;
+  prettyLinkOptions?: FormatPrettyLinkOptions;
+  getPrettyLinkFavicon?: (url: string) => string | null | undefined;
+  CustomLink?: MarkdownLinkComponent;
+  onLinkClick?: MarkdownLinkClickHandler;
+  decorateText: (node: React.ReactNode) => React.ReactNode;
+  codeCopyable: boolean;
+  showCodeLanguage: boolean;
+  copyLabel?: React.ReactNode;
+  copiedLabel?: React.ReactNode;
+  onCodeCopy?: (code: string, language?: string) => void;
+  renderCode?: (code: string, language?: string) => React.ReactNode;
+  enableMermaid: boolean;
+  mermaidMaxDiagramChars: number;
+  mermaidTheme: MermaidThemeMode;
+  mermaidLazy: boolean;
+  loadMermaid?: MermaidLoader;
+  mermaidQueue?: MermaidRenderQueue;
+  mermaidConfig?: SafeMermaidInitConfig;
+}
+
+const DEFAULT_MARKDOWN_CONTEXT: MarkdownRichContextValue = {
+  externalLinksNewTab: true,
+  prettyLinks: false,
+  decorateText: (node) => node,
+  codeCopyable: true,
+  showCodeLanguage: true,
+  enableMermaid: true,
+  mermaidMaxDiagramChars: 10_000,
+  mermaidTheme: "auto",
+  mermaidLazy: false,
+};
+
+const MarkdownRichContext = React.createContext<MarkdownRichContextValue>(
+  DEFAULT_MARKDOWN_CONTEXT,
+);
+
+function MarkdownA({
+  children: linkChildren,
+  className: linkClassName,
+  href,
+  node: _node,
+  onClick,
+  ...linkProps
+}: React.ComponentPropsWithoutRef<"a"> & ExtraProps): React.ReactElement {
+  const {
+    classNames,
+    sanitizeUrlOptions,
+    externalLinksNewTab,
+    prettyLinks,
+    prettyLinkOptions,
+    getPrettyLinkFavicon,
+    CustomLink,
+    onLinkClick,
+  } = React.useContext(MarkdownRichContext);
+
+  const safeHref = sanitizeUrl(href, sanitizeUrlOptions);
+  if (!safeHref) {
+    return (
+      <span
+        data-kitze-md-unsafe-link=""
+        className={cx(classNames?.unsafeLink, linkClassName)}
+      >
+        {linkChildren}
+      </span>
+    );
+  }
+
+  const external = isExternalUrl(safeHref);
+  const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event);
+    onLinkClick?.(event, safeHref, { external });
+  };
+
+  if (external && prettyLinks) {
+    const plainText = extractPlainTextOnly(linkChildren);
+    const bare =
+      plainText !== null &&
+      plainText.trim().length > 0 &&
+      isBareUrlLink(safeHref, plainText);
+    const info = parsePrettyLink(safeHref, prettyLinkOptions);
+    const label = bare
+      ? (info?.label ?? formatPrettyLinkLabel(safeHref, prettyLinkOptions))
+      : linkChildren;
+    const rawFavicon = getPrettyLinkFavicon?.(safeHref);
+    const safeFavicon = rawFavicon
+      ? sanitizeUrl(rawFavicon, sanitizeUrlOptions)
+      : null;
+
+    return (
+      <a
+        {...linkProps}
+        href={safeHref}
+        data-kitze-md-pretty-link=""
+        data-provider={info?.provider ?? "generic"}
+        target={externalLinksNewTab ? "_blank" : linkProps.target}
+        rel={externalLinksNewTab ? "noopener noreferrer" : linkProps.rel}
+        className={cx(classNames?.a, classNames?.prettyLink, linkClassName)}
+        onClick={handleClick}
+      >
+        {safeFavicon ? (
+          <img
+            alt=""
+            aria-hidden="true"
+            data-kitze-md-pretty-link-favicon=""
+            height={16}
+            loading="lazy"
+            src={safeFavicon}
+            width={16}
+          />
+        ) : null}
+        <span data-kitze-md-pretty-link-label="">{label}</span>
+      </a>
+    );
+  }
+
+  if (external) {
+    return (
+      <a
+        {...linkProps}
+        href={safeHref}
+        data-kitze-md-link=""
+        data-external="true"
+        target={externalLinksNewTab ? "_blank" : linkProps.target}
+        rel={externalLinksNewTab ? "noopener noreferrer" : linkProps.rel}
+        className={cx(classNames?.a, linkClassName)}
+        onClick={handleClick}
+      >
+        {linkChildren}
+      </a>
+    );
+  }
+
+  const isInternalRoute =
+    !URI_SCHEME_RE.test(safeHref) && !safeHref.startsWith("//");
+
+  if (CustomLink && isInternalRoute) {
+    return (
+      <CustomLink
+        {...linkProps}
+        href={safeHref}
+        data-kitze-md-link=""
+        data-external="false"
+        className={cx(classNames?.a, linkClassName)}
+        onClick={handleClick}
+      >
+        {linkChildren}
+      </CustomLink>
+    );
+  }
+
+  return (
+    <a
+      {...linkProps}
+      href={safeHref}
+      data-kitze-md-link=""
+      data-external="false"
+      className={cx(classNames?.a, linkClassName)}
+      onClick={handleClick}
+    >
+      {linkChildren}
+    </a>
+  );
+}
+
+function MarkdownImg({
+  src,
+  alt,
+  className: imgClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"img"> & ExtraProps): React.ReactElement | null {
+  const { classNames, sanitizeUrlOptions } =
+    React.useContext(MarkdownRichContext);
+  const safeSrc =
+    typeof src === "string" ? sanitizeUrl(src, sanitizeUrlOptions) : null;
+  if (!safeSrc) {
+    return null;
+  }
+  return (
+    <img
+      {...props}
+      src={safeSrc}
+      alt={alt ?? ""}
+      data-kitze-md-image=""
+      className={cx(classNames?.img, imgClassName)}
+    />
+  );
+}
+
+function MarkdownP({
+  children: pChildren,
+  className: pClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"p"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <p {...props} className={cx(classNames?.p, pClassName)}>
+      {decorateText(pChildren)}
+    </p>
+  );
+}
+
+function MarkdownH1({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h1"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h1 {...props} className={cx(classNames?.h1, hClassName)}>
+      {decorateText(hChildren)}
+    </h1>
+  );
+}
+
+function MarkdownH2({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h2"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h2 {...props} className={cx(classNames?.h2, hClassName)}>
+      {decorateText(hChildren)}
+    </h2>
+  );
+}
+
+function MarkdownH3({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h3"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h3 {...props} className={cx(classNames?.h3, hClassName)}>
+      {decorateText(hChildren)}
+    </h3>
+  );
+}
+
+function MarkdownH4({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h4"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h4 {...props} className={cx(classNames?.h4, hClassName)}>
+      {decorateText(hChildren)}
+    </h4>
+  );
+}
+
+function MarkdownH5({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h5"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h5 {...props} className={cx(classNames?.h5, hClassName)}>
+      {decorateText(hChildren)}
+    </h5>
+  );
+}
+
+function MarkdownH6({
+  children: hChildren,
+  className: hClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"h6"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <h6 {...props} className={cx(classNames?.h6, hClassName)}>
+      {decorateText(hChildren)}
+    </h6>
+  );
+}
+
+function MarkdownBlockquote({
+  children: bqChildren,
+  className: bqClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"blockquote"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <blockquote
+      {...props}
+      className={cx(classNames?.blockquote, bqClassName)}
+    >
+      {decorateText(bqChildren)}
+    </blockquote>
+  );
+}
+
+function MarkdownUl({
+  children: ulChildren,
+  className: ulClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"ul"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <ul {...props} className={cx(classNames?.ul, ulClassName)}>
+      {ulChildren}
+    </ul>
+  );
+}
+
+function MarkdownOl({
+  children: olChildren,
+  className: olClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"ol"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <ol {...props} className={cx(classNames?.ol, olClassName)}>
+      {olChildren}
+    </ol>
+  );
+}
+
+function MarkdownLi({
+  children: liChildren,
+  className: liClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"li"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <li {...props} className={cx(classNames?.li, liClassName)}>
+      {decorateText(liChildren)}
+    </li>
+  );
+}
+
+function MarkdownHr({
+  className: hrClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"hr"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return <hr {...props} className={cx(classNames?.hr, hrClassName)} />;
+}
+
+function MarkdownCode({
+  children: codeChildren,
+  className: codeClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"code"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <code
+      {...props}
+      data-kitze-md-inline-code=""
+      className={cx(classNames?.inlineCode, codeClassName)}
+    >
+      {codeChildren}
+    </code>
+  );
+}
+
+function MarkdownPre({
+  children: preChildren,
+  node: _node,
+}: React.ComponentPropsWithoutRef<"pre"> & ExtraProps): React.ReactElement {
+  const {
+    classNames,
+    codeCopyable,
+    showCodeLanguage,
+    copyLabel,
+    copiedLabel,
+    onCodeCopy,
+    renderCode,
+    enableMermaid,
+    mermaidMaxDiagramChars,
+    mermaidTheme,
+    mermaidLazy,
+    loadMermaid,
+    mermaidQueue,
+    mermaidConfig,
+  } = React.useContext(MarkdownRichContext);
+
+  const childArray = React.Children.toArray(preChildren);
+  const firstChild = childArray[0];
+
+  if (React.isValidElement<CodeChildProps>(firstChild)) {
+    const rawCode = extractReactText(firstChild.props.children).replace(
+      /\n$/u,
+      "",
+    );
+    const language = extractLanguage(firstChild.props.className);
+    const isMermaid = enableMermaid && language?.toLowerCase() === "mermaid";
+
+    if (isMermaid) {
+      const isBudgetExceeded =
+        firstChild.props["data-mermaid-budget-exceeded"] === "true";
+      return (
+        <MermaidDiagram
+          code={rawCode}
+          budgetExceeded={isBudgetExceeded}
+          theme={mermaidTheme}
+          lazy={mermaidLazy}
+          loadMermaid={loadMermaid}
+          queue={mermaidQueue}
+          mermaidConfig={mermaidConfig}
+          maxSourceLength={mermaidMaxDiagramChars}
+          classNames={classNames?.mermaid}
+        />
+      );
+    }
+
+    return (
+      <CodeBlock
+        code={rawCode}
+        language={language}
+        copyable={codeCopyable}
+        showLanguage={showCodeLanguage}
+        copyLabel={copyLabel}
+        copiedLabel={copiedLabel}
+        onCopy={onCodeCopy}
+        renderCode={renderCode}
+        classNames={classNames?.codeBlock}
+      />
+    );
+  }
+
+  return (
+    <CodeBlock
+      code={extractReactText(preChildren).replace(/\n$/u, "")}
+      copyable={codeCopyable}
+      showLanguage={showCodeLanguage}
+      copyLabel={copyLabel}
+      copiedLabel={copiedLabel}
+      onCopy={onCodeCopy}
+      renderCode={renderCode}
+      classNames={classNames?.codeBlock}
+    />
+  );
+}
+
+function MarkdownTable({
+  children: tableChildren,
+  className: tableClassName,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"table"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <div
+      data-kitze-md-table-wrapper=""
+      className={classNames?.tableWrapper}
+    >
+      <table
+        {...props}
+        data-kitze-md-table=""
+        className={cx(classNames?.table, tableClassName)}
+      >
+        {tableChildren}
+      </table>
+    </div>
+  );
+}
+
+function MarkdownThead({
+  children: c,
+  className: cls,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"thead"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <thead {...props} className={cx(classNames?.thead, cls)}>
+      {c}
+    </thead>
+  );
+}
+
+function MarkdownTbody({
+  children: c,
+  className: cls,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"tbody"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <tbody {...props} className={cx(classNames?.tbody, cls)}>
+      {c}
+    </tbody>
+  );
+}
+
+function MarkdownTr({
+  children: c,
+  className: cls,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"tr"> & ExtraProps): React.ReactElement {
+  const { classNames } = React.useContext(MarkdownRichContext);
+  return (
+    <tr {...props} className={cx(classNames?.tr, cls)}>
+      {c}
+    </tr>
+  );
+}
+
+function MarkdownTh({
+  children: c,
+  className: cls,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"th"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <th {...props} className={cx(classNames?.th, cls)}>
+      {decorateText(c)}
+    </th>
+  );
+}
+
+function MarkdownTd({
+  children: c,
+  className: cls,
+  node: _node,
+  ...props
+}: React.ComponentPropsWithoutRef<"td"> & ExtraProps): React.ReactElement {
+  const { classNames, decorateText } = React.useContext(MarkdownRichContext);
+  return (
+    <td {...props} className={cx(classNames?.td, cls)}>
+      {decorateText(c)}
+    </td>
+  );
+}
+
+const DEFAULT_COMPONENTS: Components = {
+  a: MarkdownA,
+  img: MarkdownImg,
+  p: MarkdownP,
+  h1: MarkdownH1,
+  h2: MarkdownH2,
+  h3: MarkdownH3,
+  h4: MarkdownH4,
+  h5: MarkdownH5,
+  h6: MarkdownH6,
+  blockquote: MarkdownBlockquote,
+  ul: MarkdownUl,
+  ol: MarkdownOl,
+  li: MarkdownLi,
+  hr: MarkdownHr,
+  code: MarkdownCode,
+  pre: MarkdownPre,
+  table: MarkdownTable,
+  thead: MarkdownThead,
+  tbody: MarkdownTbody,
+  tr: MarkdownTr,
+  th: MarkdownTh,
+  td: MarkdownTd,
+};
+
+const SELF_DECORATING_CONTAINER_TYPES: ReadonlyArray<unknown> = [
+  MarkdownP,
+  MarkdownH1,
+  MarkdownH2,
+  MarkdownH3,
+  MarkdownH4,
+  MarkdownH5,
+  MarkdownH6,
+  MarkdownBlockquote,
+  MarkdownUl,
+  MarkdownOl,
+  MarkdownLi,
+  MarkdownTable,
+  MarkdownThead,
+  MarkdownTbody,
+  MarkdownTr,
+  MarkdownTh,
+  MarkdownTd,
+];
+
 /**
  * Framework-agnostic React 19 rich Markdown renderer with GFM support,
  * strict XSS URL sanitization, copyable code blocks, optional lazy-loaded
@@ -251,7 +872,7 @@ export function MarkdownRich({
   );
 
   const skipRichTextTypes = React.useMemo(() => {
-    const set = new Set<unknown>();
+    const set = new Set<unknown>(SELF_DECORATING_CONTAINER_TYPES);
     if (CustomLink) {
       set.add(CustomLink);
     }
@@ -272,360 +893,66 @@ export function MarkdownRich({
     [renderHashtag, renderMention, skipRichTextTypes],
   );
 
+  const contextValue = React.useMemo<MarkdownRichContextValue>(
+    () => ({
+      classNames,
+      sanitizeUrlOptions,
+      externalLinksNewTab,
+      prettyLinks,
+      prettyLinkOptions,
+      getPrettyLinkFavicon,
+      CustomLink,
+      onLinkClick,
+      decorateText,
+      codeCopyable,
+      showCodeLanguage,
+      copyLabel,
+      copiedLabel,
+      onCodeCopy,
+      renderCode,
+      enableMermaid,
+      mermaidMaxDiagramChars,
+      mermaidTheme,
+      mermaidLazy,
+      loadMermaid,
+      mermaidQueue,
+      mermaidConfig,
+    }),
+    [
+      CustomLink,
+      classNames,
+      codeCopyable,
+      copiedLabel,
+      copyLabel,
+      decorateText,
+      enableMermaid,
+      externalLinksNewTab,
+      getPrettyLinkFavicon,
+      loadMermaid,
+      mermaidConfig,
+      mermaidLazy,
+      mermaidMaxDiagramChars,
+      mermaidQueue,
+      mermaidTheme,
+      onCodeCopy,
+      onLinkClick,
+      prettyLinkOptions,
+      prettyLinks,
+      renderCode,
+      sanitizeUrlOptions,
+      showCodeLanguage,
+    ],
+  );
+
   const mergedComponents = React.useMemo<Components>(() => {
-    const renderLink = ({
-      children: linkChildren,
-      className: linkClassName,
-      href,
-      node: _node,
-      onClick,
-      ...linkProps
-    }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) => {
-      const safeHref = sanitizeUrl(href, sanitizeUrlOptions);
-      if (!safeHref) {
-        return (
-          <span
-            data-kitze-md-unsafe-link=""
-            className={cx(classNames?.unsafeLink, linkClassName)}
-          >
-            {linkChildren}
-          </span>
-        );
-      }
-
-      const external = isExternalUrl(safeHref);
-      const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
-        onClick?.(event);
-        onLinkClick?.(event, safeHref, { external });
-      };
-
-      if (external && prettyLinks) {
-        const plain = extractReactText(linkChildren);
-        const bare = isBareUrlLink(safeHref, plain);
-        const info = parsePrettyLink(safeHref, prettyLinkOptions);
-        const label = bare
-          ? (info?.label ?? formatPrettyLinkLabel(safeHref, prettyLinkOptions))
-          : linkChildren;
-        const rawFavicon = getPrettyLinkFavicon?.(safeHref);
-        const safeFavicon = rawFavicon
-          ? sanitizeUrl(rawFavicon, sanitizeUrlOptions)
-          : null;
-
-        return (
-          <a
-            {...linkProps}
-            href={safeHref}
-            data-kitze-md-pretty-link=""
-            data-provider={info?.provider ?? "generic"}
-            target={externalLinksNewTab ? "_blank" : linkProps.target}
-            rel={
-              externalLinksNewTab ? "noopener noreferrer" : linkProps.rel
-            }
-            className={cx(classNames?.a, classNames?.prettyLink, linkClassName)}
-            onClick={handleClick}
-          >
-            {safeFavicon ? (
-              <img
-                alt=""
-                aria-hidden="true"
-                data-kitze-md-pretty-link-favicon=""
-                height={16}
-                loading="lazy"
-                src={safeFavicon}
-                width={16}
-              />
-            ) : null}
-            <span data-kitze-md-pretty-link-label="">{label}</span>
-          </a>
-        );
-      }
-
-      if (external) {
-        return (
-          <a
-            {...linkProps}
-            href={safeHref}
-            data-kitze-md-link=""
-            data-external="true"
-            target={externalLinksNewTab ? "_blank" : linkProps.target}
-            rel={
-              externalLinksNewTab ? "noopener noreferrer" : linkProps.rel
-            }
-            className={cx(classNames?.a, linkClassName)}
-            onClick={handleClick}
-          >
-            {linkChildren}
-          </a>
-        );
-      }
-
-      if (CustomLink) {
-        return (
-          <CustomLink
-            {...linkProps}
-            href={safeHref}
-            data-kitze-md-link=""
-            data-external="false"
-            className={cx(classNames?.a, linkClassName)}
-            onClick={handleClick}
-          >
-            {linkChildren}
-          </CustomLink>
-        );
-      }
-
-      return (
-        <a
-          {...linkProps}
-          href={safeHref}
-          data-kitze-md-link=""
-          data-external="false"
-          className={cx(classNames?.a, linkClassName)}
-          onClick={handleClick}
-        >
-          {linkChildren}
-        </a>
-      );
-    };
-
-    const base: Components = {
-      a: renderLink,
-      img: ({ src, alt, className: imgClassName, node: _node, ...props }) => {
-        const safeSrc =
-          typeof src === "string"
-            ? sanitizeUrl(src, sanitizeUrlOptions)
-            : null;
-        if (!safeSrc) {
-          return null;
-        }
-        return (
-          <img
-            {...props}
-            src={safeSrc}
-            alt={alt ?? ""}
-            data-kitze-md-image=""
-            className={cx(classNames?.img, imgClassName)}
-          />
-        );
-      },
-      p: ({ children: pChildren, className: pClassName, node: _node, ...props }) => (
-        <p {...props} className={cx(classNames?.p, pClassName)}>
-          {decorateText(pChildren)}
-        </p>
-      ),
-      h1: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h1 {...props} className={cx(classNames?.h1, hClassName)}>
-          {decorateText(hChildren)}
-        </h1>
-      ),
-      h2: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h2 {...props} className={cx(classNames?.h2, hClassName)}>
-          {decorateText(hChildren)}
-        </h2>
-      ),
-      h3: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h3 {...props} className={cx(classNames?.h3, hClassName)}>
-          {decorateText(hChildren)}
-        </h3>
-      ),
-      h4: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h4 {...props} className={cx(classNames?.h4, hClassName)}>
-          {decorateText(hChildren)}
-        </h4>
-      ),
-      h5: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h5 {...props} className={cx(classNames?.h5, hClassName)}>
-          {decorateText(hChildren)}
-        </h5>
-      ),
-      h6: ({ children: hChildren, className: hClassName, node: _node, ...props }) => (
-        <h6 {...props} className={cx(classNames?.h6, hClassName)}>
-          {decorateText(hChildren)}
-        </h6>
-      ),
-      blockquote: ({
-        children: bqChildren,
-        className: bqClassName,
-        node: _node,
-        ...props
-      }) => (
-        <blockquote
-          {...props}
-          className={cx(classNames?.blockquote, bqClassName)}
-        >
-          {decorateText(bqChildren)}
-        </blockquote>
-      ),
-      ul: ({ children: ulChildren, className: ulClassName, node: _node, ...props }) => (
-        <ul {...props} className={cx(classNames?.ul, ulClassName)}>
-          {ulChildren}
-        </ul>
-      ),
-      ol: ({ children: olChildren, className: olClassName, node: _node, ...props }) => (
-        <ol {...props} className={cx(classNames?.ol, olClassName)}>
-          {olChildren}
-        </ol>
-      ),
-      li: ({ children: liChildren, className: liClassName, node: _node, ...props }) => (
-        <li {...props} className={cx(classNames?.li, liClassName)}>
-          {decorateText(liChildren)}
-        </li>
-      ),
-      hr: ({ className: hrClassName, node: _node, ...props }) => (
-        <hr {...props} className={cx(classNames?.hr, hrClassName)} />
-      ),
-      code: ({
-        children: codeChildren,
-        className: codeClassName,
-        node: _node,
-        ...props
-      }) => (
-        <code
-          {...props}
-          data-kitze-md-inline-code=""
-          className={cx(classNames?.inlineCode, codeClassName)}
-        >
-          {codeChildren}
-        </code>
-      ),
-      pre: ({ children: preChildren, node: _node }) => {
-        const childArray = React.Children.toArray(preChildren);
-        const firstChild = childArray[0];
-
-        if (React.isValidElement<CodeChildProps>(firstChild)) {
-          const rawCode = extractReactText(firstChild.props.children).replace(
-            /\n$/u,
-            "",
-          );
-          const language = extractLanguage(firstChild.props.className);
-          const isMermaid =
-            enableMermaid && language?.toLowerCase() === "mermaid";
-
-          if (isMermaid) {
-            const isBudgetExceeded =
-              firstChild.props["data-mermaid-budget-exceeded"] === "true";
-            return (
-              <MermaidDiagram
-                code={rawCode}
-                budgetExceeded={isBudgetExceeded}
-                theme={mermaidTheme}
-                lazy={mermaidLazy}
-                loadMermaid={loadMermaid}
-                queue={mermaidQueue}
-                mermaidConfig={mermaidConfig}
-                maxSourceLength={mermaidMaxDiagramChars}
-                classNames={classNames?.mermaid}
-              />
-            );
-          }
-
-          return (
-            <CodeBlock
-              code={rawCode}
-              language={language}
-              copyable={codeCopyable}
-              showLanguage={showCodeLanguage}
-              copyLabel={copyLabel}
-              copiedLabel={copiedLabel}
-              onCopy={onCodeCopy}
-              renderCode={renderCode}
-              classNames={classNames?.codeBlock}
-            />
-          );
-        }
-
-        return (
-          <CodeBlock
-            code={extractReactText(preChildren).replace(/\n$/u, "")}
-            copyable={codeCopyable}
-            showLanguage={showCodeLanguage}
-            copyLabel={copyLabel}
-            copiedLabel={copiedLabel}
-            onCopy={onCodeCopy}
-            renderCode={renderCode}
-            classNames={classNames?.codeBlock}
-          />
-        );
-      },
-      table: ({
-        children: tableChildren,
-        className: tableClassName,
-        node: _node,
-        ...props
-      }) => (
-        <div
-          data-kitze-md-table-wrapper=""
-          className={classNames?.tableWrapper}
-        >
-          <table
-            {...props}
-            data-kitze-md-table=""
-            className={cx(classNames?.table, tableClassName)}
-          >
-            {tableChildren}
-          </table>
-        </div>
-      ),
-      thead: ({ children: c, className: cls, node: _node, ...props }) => (
-        <thead {...props} className={cx(classNames?.thead, cls)}>
-          {c}
-        </thead>
-      ),
-      tbody: ({ children: c, className: cls, node: _node, ...props }) => (
-        <tbody {...props} className={cx(classNames?.tbody, cls)}>
-          {c}
-        </tbody>
-      ),
-      tr: ({ children: c, className: cls, node: _node, ...props }) => (
-        <tr {...props} className={cx(classNames?.tr, cls)}>
-          {c}
-        </tr>
-      ),
-      th: ({ children: c, className: cls, node: _node, ...props }) => (
-        <th {...props} className={cx(classNames?.th, cls)}>
-          {decorateText(c)}
-        </th>
-      ),
-      td: ({ children: c, className: cls, node: _node, ...props }) => (
-        <td {...props} className={cx(classNames?.td, cls)}>
-          {decorateText(c)}
-        </td>
-      ),
-    };
-
     if (!customComponents) {
-      return base;
+      return DEFAULT_COMPONENTS;
     }
-
     return {
-      ...base,
+      ...DEFAULT_COMPONENTS,
       ...customComponents,
     };
-  }, [
-    CustomLink,
-    classNames,
-    codeCopyable,
-    copiedLabel,
-    copyLabel,
-    customComponents,
-    decorateText,
-    enableMermaid,
-    externalLinksNewTab,
-    getPrettyLinkFavicon,
-    loadMermaid,
-    mermaidConfig,
-    mermaidLazy,
-    mermaidMaxDiagramChars,
-    mermaidQueue,
-    mermaidTheme,
-    onCodeCopy,
-    onLinkClick,
-    prettyLinkOptions,
-    prettyLinks,
-    renderCode,
-    sanitizeUrlOptions,
-    showCodeLanguage,
-  ]);
+  }, [customComponents]);
 
   return (
     <div
@@ -633,14 +960,16 @@ export function MarkdownRich({
       className={cx(classNames?.root, className)}
       {...rest}
     >
-      <ReactMarkdown
-        components={mergedComponents}
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        urlTransform={urlTransform}
-      >
-        {source}
-      </ReactMarkdown>
+      <MarkdownRichContext.Provider value={contextValue}>
+        <ReactMarkdown
+          components={mergedComponents}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          urlTransform={urlTransform}
+        >
+          {source}
+        </ReactMarkdown>
+      </MarkdownRichContext.Provider>
     </div>
   );
 }

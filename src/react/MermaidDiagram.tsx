@@ -6,6 +6,7 @@ import {
 } from "../core/mermaid";
 import { sanitizeMermaidSvg } from "../core/sanitize-url";
 import {
+  applyMermaidThemePresentation,
   DEFAULT_MERMAID_THEME_VARIABLES,
   defaultLoadMermaid,
   defaultMermaidQueue,
@@ -89,8 +90,30 @@ export interface MermaidDiagramProps
 
 let renderSequence = 0;
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+function isMermaidBudgetExceededError(
+  error: Error,
+): error is MermaidBudgetExceededError {
+  if (error instanceof MermaidBudgetExceededError) {
+    return true;
+  }
+  const code = (error as Error & { code?: unknown }).code;
+  return (
+    error.name === "MermaidBudgetExceededError" &&
+    (code === "BUDGET_EXCEEDED" || code === "SOURCE_TOO_LARGE")
+  );
+}
+
+function isMermaidNotInstalledError(
+  error: Error,
+): error is MermaidNotInstalledError {
+  if (error instanceof MermaidNotInstalledError) {
+    return true;
+  }
+  const code = (error as Error & { code?: unknown }).code;
+  return (
+    error.name === "MermaidNotInstalledError" &&
+    code === "MERMAID_NOT_INSTALLED"
+  );
 }
 
 /**
@@ -120,7 +143,7 @@ export function MermaidDiagram({
 }: MermaidDiagramProps): React.ReactElement {
   const reactId = React.useId();
   const resolvedTheme = useResolvedMermaidTheme(theme);
-  const [requested, setRequested] = React.useState(!lazy);
+  const [requestedCode, setRequestedCode] = React.useState<string | null>(null);
   const [svg, setSvg] = React.useState<string | null>(null);
   const [error, setError] = React.useState<Error | null>(null);
   const [state, setState] = React.useState<MermaidDiagramState>(() => {
@@ -130,11 +153,13 @@ export function MermaidDiagram({
     return lazy ? "idle" : "loading";
   });
 
+  const requested = !lazy || requestedCode === code;
+
   React.useEffect(() => {
-    if (!lazy) {
-      setRequested(true);
+    if (!lazy || (requestedCode !== null && requestedCode !== code)) {
+      setRequestedCode(null);
     }
-  }, [lazy]);
+  }, [code, lazy, requestedCode]);
 
   React.useEffect(() => {
     if (budgetExceeded) {
@@ -152,6 +177,8 @@ export function MermaidDiagram({
     }
 
     if (!requested) {
+      setSvg(null);
+      setError(null);
       setState("idle");
       return;
     }
@@ -176,10 +203,19 @@ export function MermaidDiagram({
     setSvg(null);
 
     const safePrefix = reactId.replace(/[^a-zA-Z0-9_-]/gu, "") || "diagram";
-    renderSequence += 1;
-    const renderId = `kitze-md-mermaid-${safePrefix}-${renderSequence}`;
 
     const run = async () => {
+      // Defer queue admission by one microtask so React StrictMode's
+      // mount -> cleanup -> remount cycle does not consume render budget
+      // before Mermaid ever starts.
+      await Promise.resolve();
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      renderSequence += 1;
+      const renderId = `kitze-md-mermaid-${safePrefix}-${renderSequence}`;
+
       try {
         const renderedSvg = await queue.enqueue(
           async (signal) => {
@@ -198,6 +234,10 @@ export function MermaidDiagram({
 
             const baseThemeVariables =
               DEFAULT_MERMAID_THEME_VARIABLES[resolvedTheme];
+            const mergedThemeVariables = {
+              ...baseThemeVariables,
+              ...(mermaidConfig?.themeVariables ?? {}),
+            };
             const mergedConfig: MermaidInitConfig = {
               startOnLoad: false,
               suppressErrorRendering: true,
@@ -211,10 +251,7 @@ export function MermaidDiagram({
                 ...(mermaidConfig?.flowchart ?? {}),
                 htmlLabels: false,
               },
-              themeVariables: {
-                ...baseThemeVariables,
-                ...(mermaidConfig?.themeVariables ?? {}),
-              },
+              themeVariables: mergedThemeVariables,
             };
 
             mermaid.initialize(mergedConfig);
@@ -225,7 +262,16 @@ export function MermaidDiagram({
               });
             }
 
-            return sanitizeMermaidSvg(result.svg);
+            const sanitized = sanitizeMermaidSvg(result.svg);
+            if (!sanitized.trim()) {
+              throw new Error("Mermaid produced no renderable SVG.");
+            }
+
+            return applyMermaidThemePresentation(
+              sanitized,
+              resolvedTheme,
+              mergedThemeVariables,
+            );
           },
           {
             signal: controller.signal,
@@ -239,7 +285,7 @@ export function MermaidDiagram({
           setState("ready");
         }
       } catch (err) {
-        if (controller.signal.aborted || isAbortError(err)) {
+        if (controller.signal.aborted) {
           return;
         }
         const normalizedError =
@@ -253,9 +299,9 @@ export function MermaidDiagram({
         setSvg(null);
         setError(normalizedError);
 
-        if (normalizedError instanceof MermaidBudgetExceededError) {
+        if (isMermaidBudgetExceededError(normalizedError)) {
           setState("budget-exceeded");
-        } else if (normalizedError instanceof MermaidNotInstalledError) {
+        } else if (isMermaidNotInstalledError(normalizedError)) {
           setState("missing-dependency");
         } else {
           setState("error");
@@ -280,7 +326,7 @@ export function MermaidDiagram({
     resolvedTheme,
   ]);
 
-  if (state === "idle") {
+  if (!budgetExceeded && (!requested || state === "idle")) {
     return (
       <figure
         aria-label={ariaLabel}
@@ -294,7 +340,7 @@ export function MermaidDiagram({
           type="button"
           data-kitze-md-mermaid-trigger=""
           className={classNames?.trigger}
-          onClick={() => setRequested(true)}
+          onClick={() => setRequestedCode(code)}
         >
           {lazyLabel}
         </button>

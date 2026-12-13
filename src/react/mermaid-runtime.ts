@@ -132,29 +132,27 @@ export const defaultMermaidQueue = createMermaidRenderQueue({
   concurrency: 1,
 });
 
+const UNRESOLVED_MERMAID_RE =
+  /(?:cannot find (?:module|package)|failed to resolve (?:module specifier|import)|failed to load url|unable to resolve|can't resolve)\s+['"`]?mermaid(?:\/[^'"`\s)]+)?['"`]?(?:[\s.,:;)]|$)/iu;
+
 function isModuleNotFoundError(err: unknown, depth = 0): boolean {
   if (!(err instanceof Error) || depth > 4) {
     return false;
   }
-  const code = (err as Error & { code?: string }).code;
-  if (
-    code === "ERR_MODULE_NOT_FOUND" ||
-    code === "MODULE_NOT_FOUND" ||
-    code === "ERR_LOAD_URL"
-  ) {
+
+  const msg = err.message;
+  const lowerMsg = msg.toLowerCase();
+
+  // Browser dynamic-import fetch errors represent network/chunk-loading
+  // failures (offline, stale deploy, 404/CORS), not a missing peer package.
+  if (lowerMsg.includes("failed to fetch dynamically imported module")) {
+    return false;
+  }
+
+  if (UNRESOLVED_MERMAID_RE.test(msg)) {
     return true;
   }
-  const msg = err.message.toLowerCase();
-  if (
-    msg.includes("cannot find module") ||
-    msg.includes("cannot find package") ||
-    msg.includes("failed to fetch dynamically imported module") ||
-    msg.includes("failed to resolve module specifier") ||
-    msg.includes("failed to load url") ||
-    msg.includes("unable to resolve")
-  ) {
-    return true;
-  }
+
   if ("cause" in err && err.cause !== undefined) {
     return isModuleNotFoundError(err.cause, depth + 1);
   }
@@ -234,74 +232,349 @@ export function detectDocumentTheme(): ResolvedMermaidTheme {
   return "light";
 }
 
+const SAFE_SVG_COLOR_RE =
+  /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s/+-]+\s*\)|[a-z]{3,20})$/iu;
+const SAFE_SVG_FONT_FAMILY_RE = /^[a-zA-Z0-9,\s"'_-]+$/u;
+
+function pickSafeColor(
+  value: string | undefined,
+  fallback: string,
+): string {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (SAFE_SVG_COLOR_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
+function pickSafeFontFamily(
+  value: string | undefined,
+  fallback: string,
+): string {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length > 0 && SAFE_SVG_FONT_FAMILY_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
+function hasInlineStyleProp(element: Element, prop: string): boolean {
+  const styleAttr = element.getAttribute("style");
+  if (!styleAttr) {
+    return false;
+  }
+  const target = prop.toLowerCase();
+  for (const part of styleAttr.split(";")) {
+    const colon = part.indexOf(":");
+    if (colon <= 0) {
+      continue;
+    }
+    if (part.slice(0, colon).trim().toLowerCase() === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function setDefaultPresentationAttr(
+  element: Element,
+  attr: string,
+  value: string,
+): void {
+  if (!element.hasAttribute(attr) && !hasInlineStyleProp(element, attr)) {
+    element.setAttribute(attr, value);
+  }
+}
+
+/**
+ * Apply library-owned, validated SVG presentation attributes derived from
+ * Mermaid theme variables onto an already-sanitized Mermaid SVG so diagrams
+ * remain readable after embedded `<style>` elements are stripped.
+ */
+export function applyMermaidThemePresentation(
+  sanitizedSvg: string,
+  resolvedTheme: ResolvedMermaidTheme,
+  themeVariables?: Readonly<Record<string, string>>,
+): string {
+  if (!sanitizedSvg || typeof DOMParser === "undefined") {
+    return sanitizedSvg;
+  }
+
+  const defaults = DEFAULT_MERMAID_THEME_VARIABLES[resolvedTheme];
+  const vars = themeVariables ?? defaults;
+
+  const lineColor = pickSafeColor(
+    vars.lineColor,
+    defaults.lineColor ?? "#52525b",
+  );
+  const mainBkg = pickSafeColor(
+    vars.mainBkg ?? vars.primaryColor,
+    defaults.mainBkg ?? "#f4f4f5",
+  );
+  const nodeBorder = pickSafeColor(
+    vars.nodeBorder ?? vars.primaryBorderColor,
+    defaults.nodeBorder ?? "#a1a1aa",
+  );
+  const textColor = pickSafeColor(
+    vars.primaryTextColor ?? vars.textColor,
+    defaults.textColor ?? "#18181b",
+  );
+  const titleColor = pickSafeColor(
+    vars.titleColor ?? vars.textColor,
+    defaults.titleColor ?? textColor,
+  );
+  const clusterBkg = pickSafeColor(
+    vars.clusterBkg,
+    defaults.clusterBkg ?? "#fafafa",
+  );
+  const clusterBorder = pickSafeColor(
+    vars.clusterBorder,
+    defaults.clusterBorder ?? "#e4e4e7",
+  );
+  const edgeLabelBackground = pickSafeColor(
+    vars.edgeLabelBackground,
+    defaults.edgeLabelBackground ?? "#ffffff",
+  );
+  const actorBkg = pickSafeColor(
+    vars.actorBkg,
+    defaults.actorBkg ?? mainBkg,
+  );
+  const actorBorder = pickSafeColor(
+    vars.actorBorder,
+    defaults.actorBorder ?? nodeBorder,
+  );
+  const actorTextColor = pickSafeColor(
+    vars.actorTextColor,
+    defaults.actorTextColor ?? textColor,
+  );
+  const noteBkgColor = pickSafeColor(
+    vars.noteBkgColor,
+    defaults.noteBkgColor ?? mainBkg,
+  );
+  const noteBorderColor = pickSafeColor(
+    vars.noteBorderColor,
+    defaults.noteBorderColor ?? nodeBorder,
+  );
+  const noteTextColor = pickSafeColor(
+    vars.noteTextColor,
+    defaults.noteTextColor ?? textColor,
+  );
+  const fontFamily = pickSafeFontFamily(
+    vars.fontFamily,
+    defaults.fontFamily ?? "ui-sans-serif, system-ui, -apple-system, sans-serif",
+  );
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(sanitizedSvg, "text/html");
+    const svgRoots = Array.from(doc.body.children).filter(
+      (child) =>
+        child.namespaceURI === "http://www.w3.org/2000/svg" &&
+        child.localName.toLowerCase() === "svg",
+    );
+    if (svgRoots.length === 0) {
+      return sanitizedSvg;
+    }
+
+    let output = "";
+    for (const svgRoot of svgRoots) {
+      setDefaultPresentationAttr(svgRoot, "font-family", fontFamily);
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll(
+          ".flowchart-link, .edgePaths .path, .edgePath .path, .transition, .relation",
+        ),
+      )) {
+        setDefaultPresentationAttr(el, "fill", "none");
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+        setDefaultPresentationAttr(el, "stroke-width", "2");
+        if (
+          el.classList.contains("edge-pattern-dotted") ||
+          el.classList.contains("edge-pattern-dashed")
+        ) {
+          setDefaultPresentationAttr(el, "stroke-dasharray", "3,3");
+        }
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll(
+          ".node rect, .node circle, .node ellipse, .node polygon, .node path, .basic.label-container",
+        ),
+      )) {
+        setDefaultPresentationAttr(el, "fill", mainBkg);
+        setDefaultPresentationAttr(el, "stroke", nodeBorder);
+        setDefaultPresentationAttr(el, "stroke-width", "1");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".cluster rect"))) {
+        setDefaultPresentationAttr(el, "fill", clusterBkg);
+        setDefaultPresentationAttr(el, "stroke", clusterBorder);
+        setDefaultPresentationAttr(el, "stroke-width", "1");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".edgeLabel rect"))) {
+        setDefaultPresentationAttr(el, "fill", edgeLabelBackground);
+        setDefaultPresentationAttr(el, "stroke", "none");
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll(
+          ".arrowheadPath, marker path, marker polygon, marker circle",
+        ),
+      )) {
+        setDefaultPresentationAttr(el, "fill", lineColor);
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll("rect.actor, polygon.actor, path.actor"),
+      )) {
+        setDefaultPresentationAttr(el, "fill", actorBkg);
+        setDefaultPresentationAttr(el, "stroke", actorBorder);
+        setDefaultPresentationAttr(el, "stroke-width", "1");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".actor-line"))) {
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+        setDefaultPresentationAttr(el, "stroke-width", "1");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".messageLine0"))) {
+        setDefaultPresentationAttr(el, "fill", "none");
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+        setDefaultPresentationAttr(el, "stroke-width", "1.5");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".messageLine1"))) {
+        setDefaultPresentationAttr(el, "fill", "none");
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+        setDefaultPresentationAttr(el, "stroke-width", "1.5");
+        setDefaultPresentationAttr(el, "stroke-dasharray", "2,2");
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll("rect.note, polygon.note"),
+      )) {
+        setDefaultPresentationAttr(el, "fill", noteBkgColor);
+        setDefaultPresentationAttr(el, "stroke", noteBorderColor);
+        setDefaultPresentationAttr(el, "stroke-width", "1");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".labelBox"))) {
+        setDefaultPresentationAttr(el, "fill", mainBkg);
+        setDefaultPresentationAttr(el, "stroke", nodeBorder);
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll(".loopLine"))) {
+        setDefaultPresentationAttr(el, "fill", "none");
+        setDefaultPresentationAttr(el, "stroke", lineColor);
+        setDefaultPresentationAttr(el, "stroke-width", "2");
+        setDefaultPresentationAttr(el, "stroke-dasharray", "2,2");
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll("text.actor, text.actor tspan"),
+      )) {
+        setDefaultPresentationAttr(el, "fill", actorTextColor);
+        setDefaultPresentationAttr(el, "stroke", "none");
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll(".noteText, .noteText tspan"),
+      )) {
+        setDefaultPresentationAttr(el, "fill", noteTextColor);
+        setDefaultPresentationAttr(el, "stroke", "none");
+      }
+
+      for (const el of Array.from(
+        svgRoot.querySelectorAll(
+          ".cluster text, .cluster-label text, .cluster text tspan, .cluster-label text tspan",
+        ),
+      )) {
+        setDefaultPresentationAttr(el, "fill", titleColor);
+        setDefaultPresentationAttr(el, "stroke", "none");
+      }
+
+      for (const el of Array.from(svgRoot.querySelectorAll("text, tspan"))) {
+        setDefaultPresentationAttr(el, "fill", textColor);
+        setDefaultPresentationAttr(el, "stroke", "none");
+      }
+
+      output += svgRoot.outerHTML;
+    }
+
+    return output;
+  } catch {
+    return sanitizedSvg;
+  }
+}
+
+const noopSubscribe = () => () => {};
+const getLightThemeSnapshot = (): ResolvedMermaidTheme => "light";
+const getDarkThemeSnapshot = (): ResolvedMermaidTheme => "dark";
+
+function subscribeDocumentTheme(onStoreChange: () => void): () => void {
+  let observer: MutationObserver | undefined;
+  if (
+    typeof MutationObserver !== "undefined" &&
+    typeof document !== "undefined"
+  ) {
+    observer = new MutationObserver(onStoreChange);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme", "data-color-scheme"],
+    });
+  }
+
+  let mediaQuery: MediaQueryList | undefined;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    try {
+      mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof mediaQuery.addEventListener === "function") {
+        mediaQuery.addEventListener("change", onStoreChange);
+      } else if (typeof mediaQuery.addListener === "function") {
+        mediaQuery.addListener(onStoreChange);
+      }
+    } catch {
+      mediaQuery = undefined;
+    }
+  }
+
+  return () => {
+    observer?.disconnect();
+    if (mediaQuery) {
+      if (typeof mediaQuery.removeEventListener === "function") {
+        mediaQuery.removeEventListener("change", onStoreChange);
+      } else if (typeof mediaQuery.removeListener === "function") {
+        mediaQuery.removeListener(onStoreChange);
+      }
+    }
+  };
+}
+
 export function useResolvedMermaidTheme(
   theme: MermaidThemeMode,
 ): ResolvedMermaidTheme {
-  const [detected, setDetected] = React.useState<ResolvedMermaidTheme>(() =>
-    theme === "auto" ? detectDocumentTheme() : theme,
-  );
-  const currentRef = React.useRef<ResolvedMermaidTheme>(detected);
-  currentRef.current = theme === "auto" ? detected : theme;
+  const subscribe = theme === "auto" ? subscribeDocumentTheme : noopSubscribe;
+  const getSnapshot =
+    theme === "auto"
+      ? detectDocumentTheme
+      : theme === "dark"
+        ? getDarkThemeSnapshot
+        : getLightThemeSnapshot;
+  const getServerSnapshot =
+    theme === "auto"
+      ? getLightThemeSnapshot
+      : theme === "dark"
+        ? getDarkThemeSnapshot
+        : getLightThemeSnapshot;
 
-  React.useEffect(() => {
-    if (theme !== "auto") {
-      if (currentRef.current !== theme) {
-        currentRef.current = theme;
-        setDetected(theme);
-      }
-      return;
-    }
-
-    const sync = () => {
-      const next = detectDocumentTheme();
-      if (next !== currentRef.current) {
-        currentRef.current = next;
-        setDetected(next);
-      }
-    };
-
-    sync();
-
-    let observer: MutationObserver | undefined;
-    if (
-      typeof MutationObserver !== "undefined" &&
-      typeof document !== "undefined"
-    ) {
-      observer = new MutationObserver(sync);
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["class", "data-theme", "data-color-scheme"],
-      });
-    }
-
-    let mediaQuery: MediaQueryList | undefined;
-    if (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function"
-    ) {
-      try {
-        mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-        if (typeof mediaQuery.addEventListener === "function") {
-          mediaQuery.addEventListener("change", sync);
-        } else if (typeof mediaQuery.addListener === "function") {
-          mediaQuery.addListener(sync);
-        }
-      } catch {
-        mediaQuery = undefined;
-      }
-    }
-
-    return () => {
-      observer?.disconnect();
-      if (mediaQuery) {
-        if (typeof mediaQuery.removeEventListener === "function") {
-          mediaQuery.removeEventListener("change", sync);
-        } else if (typeof mediaQuery.removeListener === "function") {
-          mediaQuery.removeListener(sync);
-        }
-      }
-    };
-  }, [theme]);
-
-  return theme === "auto" ? detected : theme;
+  return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }

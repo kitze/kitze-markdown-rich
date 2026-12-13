@@ -1,5 +1,7 @@
 import { defineConfig } from "tsup";
 
+const CORE_MODULE_RE = /^(?:\.\.?\/core(?:\/.*)?)$/;
+
 export default defineConfig([
   {
     entry: {
@@ -29,5 +31,16 @@ export default defineConfig([
     banner: {
       js: '"use client";',
     },
+    esbuildPlugins: [
+      {
+        name: "externalize-core-entry",
+        setup(build) {
+          build.onResolve({ filter: CORE_MODULE_RE }, () => ({
+            path: "./core.js",
+            external: true,
+          }));
+        },
+      },
+    ],
   },
 ]);

@@ -46,10 +46,21 @@ const SKIPPED_HTML_TAGS = new Set([
   "textarea",
 ]);
 
+function RichTextTokenBoundary({
+  children,
+}: {
+  children?: React.ReactNode;
+}): React.ReactElement {
+  return <>{children}</>;
+}
+
 function shouldSkipElement(
   element: React.ReactElement<Record<string, unknown>>,
   skipTypes?: ReadonlySet<unknown>,
 ): boolean {
+  if (element.type === RichTextTokenBoundary) {
+    return true;
+  }
   if (typeof element.type === "string" && SKIPPED_HTML_TAGS.has(element.type)) {
     return true;
   }
@@ -114,20 +125,20 @@ export function transformRichTextChildren(
       const key = `${pathPrefix}-${index}`;
       if (token.type === "mention" && renderMention) {
         return (
-          <React.Fragment key={key}>
+          <RichTextTokenBoundary key={key}>
             {renderMention(token.username, { raw: token.value, key })}
-          </React.Fragment>
+          </RichTextTokenBoundary>
         );
       }
       if (token.type === "hashtag" && renderHashtag) {
         return (
-          <React.Fragment key={key}>
+          <RichTextTokenBoundary key={key}>
             {renderHashtag(token.tag, {
               raw: token.value,
               slug: token.slug,
               key,
             })}
-          </React.Fragment>
+          </RichTextTokenBoundary>
         );
       }
       return <React.Fragment key={key}>{token.value}</React.Fragment>;

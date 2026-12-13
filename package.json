@@ -1,6 +1,6 @@
 {
   "name": "@kitze/markdown-rich",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Framework-agnostic React 19 rich Markdown renderer with GFM, XSS URL sanitization, copyable code blocks, pretty links, mentions/hashtags, excerpts, and zero-KB optional Mermaid diagrams",
   "type": "module",
   "sideEffects": false,
@@ -71,6 +71,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "jsdom": "^26.1.0",
+    "mermaid": "^12.4.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tsup": "^8.5.0",

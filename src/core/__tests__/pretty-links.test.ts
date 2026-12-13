@@ -111,4 +111,37 @@ describe("formatPrettyLinkLabel", () => {
       isBareUrlLink("https://kitze.io", "Visit Kitze"),
     ).toBe(false);
   });
+
+  it("truncates pretty link labels without splitting Unicode surrogate pairs or combining marks", () => {
+    const isWellFormedUtf16 = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const code = s.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) {
+            return false;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const emojiUrl = "https://example.com/🚀🔥✨🎉";
+    for (let maxLength = 1; maxLength <= 24; maxLength += 1) {
+      const label = formatPrettyLinkLabel(emojiUrl, { maxLength });
+      expect(label.length).toBeLessThanOrEqual(maxLength);
+      expect(isWellFormedUtf16(label)).toBe(true);
+    }
+
+    const combiningLabel = formatPrettyLinkLabel("https://example.com/cafe", {
+      maxLength: 5,
+      customFormatters: [() => "cafe\u0301s"],
+    });
+    expect(combiningLabel.length).toBeLessThanOrEqual(5);
+    expect(isWellFormedUtf16(combiningLabel)).toBe(true);
+    expect(combiningLabel).toBe("caf…");
+  });
 });

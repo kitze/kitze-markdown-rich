@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { createMermaidRenderQueue } from "../../core/mermaid";
 import { MarkdownExcerpt } from "../MarkdownExcerpt";
 import { MarkdownRich, type MarkdownLinkProps } from "../MarkdownRich";
 import type { MermaidApi } from "../mermaid-runtime";
@@ -328,6 +329,148 @@ describe("MarkdownRich", () => {
     expect(screen.getByTestId("custom-highlighter").getAttribute("data-lang")).toBe(
       "js",
     );
+  });
+
+  it("keeps stateful MermaidDiagram mounted across rerenders with newly allocated classNames", async () => {
+    const queue = createMermaidRenderQueue({ concurrency: 1, maxRenders: 1 });
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({
+        svg: "<svg><text>Persistent</text></svg>",
+      }),
+    }));
+    const md = "Hello\n\n```mermaid\ngraph TD\n  A --> B\n```";
+
+    const { container, rerender } = render(
+      <MarkdownRich
+        content={md}
+        mermaidQueue={queue}
+        loadMermaid={loadMermaid}
+        classNames={{ p: "paragraph", mermaid: { root: "diagram-box" } }}
+        onLinkClick={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        container
+          .querySelector("[data-kitze-md-mermaid]")
+          ?.getAttribute("data-kitze-md-mermaid-state"),
+      ).toBe("ready");
+    });
+    expect(loadMermaid).toHaveBeenCalledTimes(1);
+
+    // Rerender with freshly allocated equivalent objects and callbacks.
+    rerender(
+      <MarkdownRich
+        content={md}
+        mermaidQueue={queue}
+        loadMermaid={loadMermaid}
+        classNames={{ p: "paragraph-v2", mermaid: { root: "diagram-box-v2" } }}
+        onLinkClick={() => {}}
+      />,
+    );
+
+    const figure = container.querySelector("[data-kitze-md-mermaid]");
+    expect(figure?.getAttribute("data-kitze-md-mermaid-state")).toBe("ready");
+    expect(figure?.className).toContain("diagram-box-v2");
+    expect(container.querySelector("p")?.className).toContain("paragraph-v2");
+    expect(loadMermaid).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves linked images and formatted content when prettyLinks is enabled", () => {
+    const md =
+      "[![Logo](/logo.png)](https://example.com) and [**Docs**](https://example.com)";
+    const { container } = render(<MarkdownRich content={md} prettyLinks />);
+
+    const prettyLinks = container.querySelectorAll("[data-kitze-md-pretty-link]");
+    expect(prettyLinks).toHaveLength(2);
+
+    const img = prettyLinks[0]?.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("src")).toBe("/logo.png");
+    expect(img?.getAttribute("alt")).toBe("Logo");
+
+    const strong = prettyLinks[1]?.querySelector("strong");
+    expect(strong?.textContent).toBe("Docs");
+  });
+
+  it("routes relative routes to custom Link but keeps mailto:, tel:, and custom URI schemes on native anchors", () => {
+    const CustomLink = vi.fn(({ href, children, ...props }: MarkdownLinkProps) => (
+      <a data-custom-router="true" href={href} {...props}>
+        {children}
+      </a>
+    ));
+
+    const md = [
+      "[Docs](/docs)",
+      "[Email](mailto:hi@kitze.io)",
+      "[Call](tel:+1-555-0100)",
+      "[Slack](slack://channel?team=T1)",
+    ].join(" ");
+
+    const { container } = render(
+      <MarkdownRich
+        content={md}
+        Link={CustomLink}
+        sanitizeUrlOptions={{
+          allowedProtocols: ["http:", "https:", "mailto:", "tel:", "slack:"],
+        }}
+      />,
+    );
+
+    const routerLinks = container.querySelectorAll('[data-custom-router="true"]');
+    expect(routerLinks).toHaveLength(1);
+    expect(routerLinks[0]?.getAttribute("href")).toBe("/docs");
+
+    const emailLink = screen.getByRole("link", { name: "Email" });
+    expect(emailLink.getAttribute("href")).toBe("mailto:hi@kitze.io");
+    expect(emailLink.getAttribute("data-custom-router")).toBeNull();
+
+    const callLink = screen.getByRole("link", { name: "Call" });
+    expect(callLink.getAttribute("href")).toBe("tel:+1-555-0100");
+    expect(callLink.getAttribute("data-custom-router")).toBeNull();
+
+    const slackLink = screen.getByRole("link", { name: "Slack" });
+    expect(slackLink.getAttribute("href")).toBe("slack://channel?team=T1");
+    expect(slackLink.getAttribute("data-custom-router")).toBeNull();
+  });
+
+  it("decorates mentions and hashtags once inside blockquotes and loose lists when returning <span>", () => {
+    const renderMention = vi.fn((username: string) => (
+      <span data-mention={username}>@{username}</span>
+    ));
+    const renderHashtag = vi.fn((tag: string) => (
+      <span data-hashtag={tag}>#{tag}</span>
+    ));
+
+    const md = [
+      "> Quote mentioning @alice about #perf",
+      "",
+      "> > Nested quote for @bob",
+      "",
+      "- First loose item with @carol",
+      "",
+      "  Second paragraph with #react",
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownRich
+        content={md}
+        renderMention={renderMention}
+        renderHashtag={renderHashtag}
+      />,
+    );
+
+    expect(renderMention).toHaveBeenCalledTimes(3);
+    expect(renderHashtag).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll("[data-mention='alice']")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-mention='bob']")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-mention='carol']")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-hashtag='perf']")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-hashtag='react']")).toHaveLength(1);
+    expect(container.querySelector("[data-mention] [data-mention]")).toBeNull();
+    expect(container.querySelector("[data-hashtag] [data-hashtag]")).toBeNull();
   });
 });
 

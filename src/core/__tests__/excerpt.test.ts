@@ -89,4 +89,73 @@ describe("extractMarkdownExcerpt", () => {
     });
     expect(truncated).toBe("One two...");
   });
+
+  it("preserves literal backslashes while unescaping CommonMark punctuation once", () => {
+    const md = [
+      String.raw`Path C:\Users\Ada and regex /^\d+\s+\w+$/ stay intact.`,
+      String.raw`Escaped \[brackets\](https://example.com) and \*not italic\* and \\*italic*.`,
+    ].join(" ");
+
+    const excerpt = extractMarkdownExcerpt(md);
+    expect(excerpt).toBe(
+      String.raw`Path C:\Users\Ada and regex /^\d+\s+\w+$/ stay intact. Escaped [brackets](https://example.com) and *not italic* and \italic.`,
+    );
+  });
+
+  it("preserves literal HTML, Markdown, and pipe syntax inside inline code spans", () => {
+    const md = [
+      "Use `Array<T>` with `[label](https://example.com)` and `a | b`.",
+      "Keep `*bold*`, `~~del~~`, `<!-- comment -->`, and `` `nested` `` literal.",
+      "",
+      "| Expr | Note |",
+      "| --- | --- |",
+      "| `x | y` | pipe \\| literal |",
+    ].join("\n");
+
+    const excerpt = extractMarkdownExcerpt(md);
+    expect(excerpt).toContain("Use Array<T> with [label](https://example.com) and a | b.");
+    expect(excerpt).toContain("Keep *bold*, ~~del~~, <!-- comment -->, and `nested` literal.");
+    expect(excerpt).toContain("Expr Note x | y pipe | literal");
+  });
+
+  it("truncates Unicode emoji, supplementary characters, and combining marks without malformed surrogates", () => {
+    const isWellFormedUtf16 = (s: string): boolean => {
+      for (let i = 0; i < s.length; i += 1) {
+        const code = s.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = s.charCodeAt(i + 1);
+          if (!(next >= 0xdc00 && next <= 0xdfff)) {
+            return false;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const emojiText = "Hi 🚀🚀🚀🚀";
+    for (let maxLength = 1; maxLength <= emojiText.length; maxLength += 1) {
+      const out = extractMarkdownExcerpt(emojiText, { maxLength });
+      expect(out.length).toBeLessThanOrEqual(maxLength);
+      expect(isWellFormedUtf16(out)).toBe(true);
+    }
+
+    const combiningText = "cafe\u0301 creme";
+    const truncatedCombining = extractMarkdownExcerpt(combiningText, {
+      maxLength: 5,
+    });
+    expect(truncatedCombining.length).toBeLessThanOrEqual(5);
+    expect(isWellFormedUtf16(truncatedCombining)).toBe(true);
+    // Should not split `e` from its combining acute accent `\u0301`.
+    expect(truncatedCombining).toBe("caf…");
+
+    const customEmojiEllipsis = extractMarkdownExcerpt("Hello world", {
+      maxLength: 1,
+      ellipsis: "🚀",
+    });
+    expect(customEmojiEllipsis.length).toBeLessThanOrEqual(1);
+    expect(isWellFormedUtf16(customEmojiEllipsis)).toBe(true);
+  });
 });

@@ -14,7 +14,7 @@ export interface SplitMentionsAndHashtagsOptions {
   maxHashtagLength?: number;
 }
 
-const FENCE_AT_START_RE = /^[ ]{0,3}(`{3,}|~{3,})[^\n]*/u;
+const FENCE_AT_START_RE = /^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$/u;
 const CLOSING_FENCE_LINE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/u;
 const URL_START_RE = /^(?:https?:\/\/|www\.)[^\s<>()]+/iu;
 const MENTION_PREV_BLOCK_RE = /[\p{L}\p{M}\p{N}._%+\-/@]/u;
@@ -30,15 +30,20 @@ function matchFencedCodeSpan(text: string, start: number): number {
   }
 
   const lineEnd = text.indexOf("\n", start);
-  const firstLine = lineEnd === -1 ? text.slice(start) : text.slice(start, lineEnd);
+  const rawFirstLine =
+    lineEnd === -1 ? text.slice(start) : text.slice(start, lineEnd);
+  const firstLine = rawFirstLine.endsWith("\r")
+    ? rawFirstLine.slice(0, -1)
+    : rawFirstLine;
   const openMatch = FENCE_AT_START_RE.exec(firstLine);
   if (!openMatch) {
     return -1;
   }
 
   const fenceRun = openMatch[1] ?? "";
+  const rawInfo = openMatch[2] ?? "";
   const fenceChar = fenceRun[0];
-  if (fenceChar === "`" && firstLine.slice(openMatch.index + fenceRun.length).includes("`")) {
+  if (fenceChar === "`" && rawInfo.includes("`")) {
     return -1;
   }
 
@@ -49,8 +54,9 @@ function matchFencedCodeSpan(text: string, start: number): number {
   let cursor = lineEnd + 1;
   while (cursor < text.length) {
     const nextNewline = text.indexOf("\n", cursor);
-    const line =
+    const rawLine =
       nextNewline === -1 ? text.slice(cursor) : text.slice(cursor, nextNewline);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const closeMatch = CLOSING_FENCE_LINE_RE.exec(line);
     const closeRun = closeMatch?.[1];
     if (closeRun && closeRun[0] === fenceChar && closeRun.length >= fenceRun.length) {

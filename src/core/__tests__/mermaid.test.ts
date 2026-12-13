@@ -177,6 +177,80 @@ describe("createMermaidRenderQueue", () => {
     await expect(first).rejects.toThrow("boom");
     await expect(third).resolves.toBe("survived");
   });
+
+  it("releases execution slots before settling public promises so resetBudget works immediately", async () => {
+    const queue = createMermaidRenderQueue({ concurrency: 1, maxRenders: 1 });
+
+    await expect(queue.enqueue(async () => "first")).resolves.toBe("first");
+    expect(queue.getStats().active).toBe(0);
+
+    queue.resetBudget();
+    await expect(queue.enqueue(async () => "second")).resolves.toBe("second");
+    expect(queue.getStats().active).toBe(0);
+
+    queue.resetBudget();
+    await expect(
+      queue.enqueue(async () => {
+        throw new Error("fail");
+      }),
+    ).rejects.toThrow("fail");
+    expect(queue.getStats().active).toBe(0);
+
+    queue.resetBudget();
+    await expect(queue.enqueue(async () => "third")).resolves.toBe("third");
+  });
+
+  it("releases budget when an immediately dispatched job is aborted before its task runs", async () => {
+    const queue = createMermaidRenderQueue({ concurrency: 1, maxRenders: 1 });
+    const controller = new AbortController();
+    let invoked = 0;
+
+    const abortedPromise = queue.enqueue(
+      async () => {
+        invoked += 1;
+        return "should-not-run";
+      },
+      { signal: controller.signal },
+    );
+
+    // Abort synchronously right after enqueue (simulating StrictMode cleanup).
+    controller.abort();
+
+    await expect(abortedPromise).rejects.toMatchObject({ name: "AbortError" });
+    expect(invoked).toBe(0);
+    expect(queue.getStats().active).toBe(0);
+    expect(queue.getStats().remainingBudget).toBe(1);
+
+    await expect(queue.enqueue(async () => "ran")).resolves.toBe("ran");
+  });
+
+  it("rejects invalid numeric queue configuration immediately", async () => {
+    expect(() =>
+      createMermaidRenderQueue({ concurrency: Number.NaN }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createMermaidRenderQueue({ concurrency: Number.POSITIVE_INFINITY }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createMermaidRenderQueue({ concurrency: Number.NEGATIVE_INFINITY }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createMermaidRenderQueue({ maxRenders: Number.NaN }),
+    ).toThrow(RangeError);
+    expect(() =>
+      createMermaidRenderQueue({ maxSourceLength: Number.NaN }),
+    ).toThrow(RangeError);
+
+    // Explicit Infinity budgets remain supported.
+    const unlimited = createMermaidRenderQueue({
+      maxRenders: Number.POSITIVE_INFINITY,
+      maxSourceLength: Number.POSITIVE_INFINITY,
+    });
+    await expect(unlimited.enqueue(async () => "ok")).resolves.toBe("ok");
+    await expect(
+      unlimited.enqueue(async () => "bad", { sourceLength: Number.NaN }),
+    ).rejects.toThrow(RangeError);
+  });
 });
 
 describe("limitMermaidBlocks", () => {

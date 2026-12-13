@@ -62,4 +62,38 @@ describe("splitMentionsAndHashtags", () => {
       { type: "hashtag", tag: "react", slug: "react", value: "#react" },
     ]);
   });
+
+  it("handles CRLF fences, indented fences (1-3 spaces), and longer closing fences", () => {
+    const crlf = [
+      "Before @before #beforeTag",
+      "```ts",
+      "const a = '@insideCrlf #insideCrlf';",
+      "```",
+      "After @afterCrlf #afterCrlf",
+    ].join("\r\n");
+
+    expect(extractMentions(crlf)).toEqual(["before", "afterCrlf"]);
+    expect(extractHashtags(crlf)).toEqual(["beforetag", "aftercrlf"]);
+
+    const indentedAndLongClose = [
+      "   ```ts",
+      "const b = '@insideIndent #insideIndent';",
+      "  `````",
+      "Real @outsideIndent and #outsideTag",
+    ].join("\n");
+
+    expect(extractMentions(indentedAndLongClose)).toEqual(["outsideIndent"]);
+    expect(extractHashtags(indentedAndLongClose)).toEqual(["outsidetag"]);
+
+    const tildeCrlf = [
+      " ~~`not-fence",
+      "  ~~~js",
+      "@insideTilde #insideTilde",
+      "   ~~~~~",
+      "@afterTilde #afterTilde",
+    ].join("\r\n");
+
+    expect(extractMentions(tildeCrlf)).toEqual(["afterTilde"]);
+    expect(extractHashtags(tildeCrlf)).toEqual(["aftertilde"]);
+  });
 });

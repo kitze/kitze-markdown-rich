@@ -58,18 +58,21 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
   try {
     const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok =
-      typeof document.execCommand === "function" &&
-      document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    try {
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      textarea.style.pointerEvents = "none";
+      document.body.appendChild(textarea);
+      textarea.select();
+      return (
+        typeof document.execCommand === "function" &&
+        document.execCommand("copy")
+      );
+    } finally {
+      textarea.remove();
+    }
   } catch {
     return false;
   }
@@ -95,36 +98,60 @@ export function CodeBlock({
 }: CodeBlockProps): React.ReactElement {
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestIdRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+
+  const clearPendingTimer = React.useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-      }
+      mountedRef.current = false;
+      copyRequestIdRef.current += 1;
+      clearPendingTimer();
     };
-  }, []);
+  }, [clearPendingTimer]);
+
+  React.useEffect(() => {
+    copyRequestIdRef.current += 1;
+    clearPendingTimer();
+    setCopied(false);
+  }, [clearPendingTimer, code]);
 
   const normalizedLanguage = language?.trim() || undefined;
   const shouldShowHeader =
     (showLanguage && Boolean(normalizedLanguage)) || copyable;
 
   const handleCopy = React.useCallback(async () => {
+    const requestId = copyRequestIdRef.current + 1;
+    copyRequestIdRef.current = requestId;
+
     const ok = await copyTextToClipboard(code);
-    if (!ok) {
+    if (
+      !ok ||
+      !mountedRef.current ||
+      copyRequestIdRef.current !== requestId
+    ) {
       return;
     }
+
     setCopied(true);
     onCopy?.(code, normalizedLanguage);
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-    }
+    clearPendingTimer();
     if (copiedDurationMs > 0) {
       timerRef.current = setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
+        if (mountedRef.current && copyRequestIdRef.current === requestId) {
+          setCopied(false);
+          timerRef.current = null;
+        }
       }, copiedDurationMs);
     }
-  }, [code, copiedDurationMs, normalizedLanguage, onCopy]);
+  }, [clearPendingTimer, code, copiedDurationMs, normalizedLanguage, onCopy]);
 
   return (
     <div

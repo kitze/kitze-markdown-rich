@@ -144,15 +144,6 @@ function stripFencedCodeAndStructuralLines(
       "",
     );
 
-    // Turn table cell pipes into spaces
-    if (processed.includes("|")) {
-      processed = processed
-        .replace(/^\s*\|/u, "")
-        .replace(/\|\s*$/u, "")
-        .replace(/\\\|/gu, "|")
-        .replace(/\|/gu, " ");
-    }
-
     out.push(processed);
   }
 
@@ -169,19 +160,137 @@ function stripFencedCodeAndStructuralLines(
   return out.join("\n");
 }
 
+const ESCAPABLE_ASCII_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/u;
+
+function createTokenPair(text: string): { open: string; close: string } {
+  let suffix = "";
+  let open = "\uE000";
+  let close = "\uE001";
+  while (text.includes(open) || text.includes(close)) {
+    suffix += "\uE002";
+    open = `\uE000${suffix}`;
+    close = `${suffix}\uE001`;
+  }
+  return { open, close };
+}
+
+function protectInlineCodeAndEscapes(text: string): {
+  text: string;
+  restore: (value: string) => string;
+} {
+  const { open, close } = createTokenPair(text);
+  const tokens: string[] = [];
+  let out = "";
+  let i = 0;
+
+  const pushToken = (literal: string): string => {
+    const id = tokens.length;
+    tokens.push(literal);
+    return `${open}${id}${close}`;
+  };
+
+  while (i < text.length) {
+    const ch = text[i]!;
+
+    // CommonMark backslash escape: only ASCII punctuation is escapable.
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[i + 1]!;
+      if (ESCAPABLE_ASCII_PUNCT_RE.test(next)) {
+        out += pushToken(next);
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // CommonMark inline code spans: backtick run matched by equal-length run.
+    if (ch === "`") {
+      let tickCount = 0;
+      while (i + tickCount < text.length && text[i + tickCount] === "`") {
+        tickCount += 1;
+      }
+
+      let cursor = i + tickCount;
+      let closeStart = -1;
+      while (cursor < text.length) {
+        if (text[cursor] === "`") {
+          let closeCount = 0;
+          while (
+            cursor + closeCount < text.length &&
+            text[cursor + closeCount] === "`"
+          ) {
+            closeCount += 1;
+          }
+          if (closeCount === tickCount) {
+            closeStart = cursor;
+            break;
+          }
+          cursor += closeCount;
+        } else {
+          cursor += 1;
+        }
+      }
+
+      if (closeStart !== -1) {
+        const inner = text.slice(i + tickCount, closeStart).trim();
+        out += pushToken(inner);
+        i = closeStart + tickCount;
+        continue;
+      }
+
+      out += text.slice(i, i + tickCount);
+      i += tickCount;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  if (tokens.length === 0) {
+    return { text: out, restore: (value) => value };
+  }
+
+  const escapeRegex = (s: string) =>
+    s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const tokenRe = new RegExp(
+    `${escapeRegex(open)}(\\d+)${escapeRegex(close)}`,
+    "gu",
+  );
+
+  return {
+    text: out,
+    restore: (value: string) =>
+      value.replace(tokenRe, (_match, rawId: string) => {
+        const idx = Number.parseInt(rawId, 10);
+        return tokens[idx] ?? "";
+      }),
+  };
+}
+
+function stripTablePipes(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!line.includes("|")) {
+        return line;
+      }
+      return line
+        .replace(/^\s*\|/u, "")
+        .replace(/\|\s*$/u, "")
+        .replace(/\|/gu, " ");
+    })
+    .join("\n");
+}
+
 function stripImagesAndLinks(text: string, includeImageAlt: boolean): string {
   let result = "";
   let i = 0;
 
   while (i < text.length) {
     const ch = text[i];
-
-    // Escaped character
-    if (ch === "\\" && i + 1 < text.length) {
-      result += text[i + 1];
-      i += 2;
-      continue;
-    }
 
     const isImage = ch === "!" && text[i + 1] === "[";
     const isLink = ch === "[";
@@ -202,10 +311,6 @@ function stripImagesAndLinks(text: string, includeImageAlt: boolean): string {
       let depth = 1;
       let j = labelStart;
       while (j < text.length && depth > 0) {
-        if (text[j] === "\\" && j + 1 < text.length) {
-          j += 2;
-          continue;
-        }
         if (text[j] === "[") {
           depth += 1;
         } else if (text[j] === "]") {
@@ -224,10 +329,6 @@ function stripImagesAndLinks(text: string, includeImageAlt: boolean): string {
           let pDepth = 1;
           let k = j + 1;
           while (k < text.length && pDepth > 0) {
-            if (text[k] === "\\" && k + 1 < text.length) {
-              k += 2;
-              continue;
-            }
             if (text[k] === "(") {
               pDepth += 1;
             } else if (text[k] === ")") {
@@ -274,6 +375,35 @@ function stripImagesAndLinks(text: string, includeImageAlt: boolean): string {
   return result;
 }
 
+function safeSliceByCodeUnits(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) {
+    return "";
+  }
+  if (text.length <= maxUnits) {
+    return text;
+  }
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const segmenter = new Intl.Segmenter(undefined, {
+      granularity: "grapheme",
+    });
+    let end = 0;
+    for (const { segment, index } of segmenter.segment(text)) {
+      const nextEnd = index + segment.length;
+      if (nextEnd > maxUnits) {
+        break;
+      }
+      end = nextEnd;
+    }
+    return text.slice(0, end);
+  }
+  let end = maxUnits;
+  const lastUnit = text.charCodeAt(end - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function truncateWithoutMidWordChop(
   text: string,
   maxLength: number,
@@ -283,12 +413,12 @@ function truncateWithoutMidWordChop(
     return text;
   }
   if (maxLength <= ellipsis.length) {
-    return ellipsis.slice(0, maxLength);
+    return safeSliceByCodeUnits(ellipsis, maxLength);
   }
 
   const budget = maxLength - ellipsis.length;
-  let slice = text.slice(0, budget);
-  const nextChar = text[budget];
+  let slice = safeSliceByCodeUnits(text, budget);
+  const nextChar = text[slice.length];
 
   // If we cut in the middle of a word, walk back to the last space boundary.
   if (nextChar !== undefined && !/\s/u.test(nextChar)) {
@@ -300,7 +430,7 @@ function truncateWithoutMidWordChop(
 
   slice = slice.replace(/[\s,;:(\[-]+$/u, "").trimEnd();
   if (!slice) {
-    slice = text.slice(0, budget).trimEnd();
+    slice = safeSliceByCodeUnits(text, budget).trimEnd();
   }
 
   return `${slice}${ellipsis}`;
@@ -335,6 +465,14 @@ export function extractMarkdownExcerpt(
     mermaidPlaceholder,
   );
 
+  // Protect inline code spans and CommonMark backslash-escaped ASCII punctuation
+  // before running table-pipe, HTML, link, and emphasis transformations.
+  const protectedState = protectInlineCodeAndEscapes(text);
+  text = protectedState.text;
+
+  // Turn table cell pipes outside inline code and escaped `\|` into spaces.
+  text = stripTablePipes(text);
+
   // Strip HTML comments and HTML tags, keeping inner text content.
   text = text.replace(/<!--[\s\S]*?-->/gu, " ");
   // Preserve markdown autolinks `<https://...>` / `<user@example.com>` before stripping HTML tags.
@@ -344,11 +482,6 @@ export function extractMarkdownExcerpt(
 
   // Strip images, links, and inline footnotes.
   text = stripImagesAndLinks(text, includeImageAlt);
-
-  // Unwrap inline code spans (`` ``code`` `` or `` `code` ``).
-  text = text.replace(/(`+)([\s\S]*?)\1/gu, (_m, _ticks: string, inner: string) =>
-    inner.trim(),
-  );
 
   // Strip strikethrough (`~~text~~`) and emphasis (`***`, `**`, `*`, `__`, `_`).
   // Underscore emphasis respects word boundaries so `snake_case_name` stays intact.
@@ -360,8 +493,8 @@ export function extractMarkdownExcerpt(
   text = text.replace(/(?<![\p{L}\p{N}])__([\s\S]+?)__(?![\p{L}\p{N}])/gu, "$1");
   text = text.replace(/(?<![\p{L}\p{N}])_([^_\n]+?)_(?![\p{L}\p{N}])/gu, "$1");
 
-  // Unescape remaining backslash escapes.
-  text = text.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, "$1");
+  // Restore protected inline code spans and escaped punctuation exactly once.
+  text = protectedState.restore(text);
 
   // Collapse whitespace.
   text = text.replace(/\s+/gu, " ").trim();

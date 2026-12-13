@@ -6,6 +6,9 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import * as React from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createMermaidRenderQueue } from "../../core/mermaid";
@@ -393,5 +396,420 @@ describe("MermaidDiagram", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("does not exhaust render budget under React.StrictMode with maxRenders: 1", async () => {
+    const queue = createMermaidRenderQueue({ concurrency: 1, maxRenders: 1 });
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({
+        svg: "<svg><text>StrictMode OK</text></svg>",
+      }),
+    }));
+
+    const { container } = render(
+      <React.StrictMode>
+        <MermaidDiagram
+          code="graph TD\nA-->B"
+          queue={queue}
+          loadMermaid={loadMermaid}
+        />
+      </React.StrictMode>,
+    );
+
+    await waitFor(() => {
+      const figure = container.querySelector("[data-kitze-md-mermaid]");
+      expect(figure?.getAttribute("data-kitze-md-mermaid-state")).toBe("ready");
+    });
+
+    expect(loadMermaid).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("StrictMode OK");
+  });
+
+  it("transitions pending mounted diagrams out of loading when queue.clearPending() is called", async () => {
+    const queue = createMermaidRenderQueue({ concurrency: 1 });
+    let resolveFirst!: (out: { svg: string }) => void;
+
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn((_id, source) => {
+        if (source.includes("First")) {
+          return new Promise<{ svg: string }>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve({ svg: "<svg><text>Second</text></svg>" });
+      }),
+    }));
+
+    const { container } = render(
+      <div>
+        <MermaidDiagram
+          code="graph TD\nFirst-->One"
+          queue={queue}
+          loadMermaid={loadMermaid}
+        />
+        <MermaidDiagram
+          code="graph TD\nSecond-->Two"
+          queue={queue}
+          loadMermaid={loadMermaid}
+        />
+      </div>,
+    );
+
+    // Wait until both diagrams have been admitted to the queue (1 active, 1 queued).
+    await waitFor(() => {
+      const stats = queue.getStats();
+      expect(stats.active).toBe(1);
+      expect(stats.queued).toBe(1);
+    });
+
+    await act(async () => {
+      queue.clearPending();
+    });
+
+    await waitFor(() => {
+      const figures = container.querySelectorAll("[data-kitze-md-mermaid]");
+      const second = figures[1];
+      expect(second?.getAttribute("data-kitze-md-mermaid-state")).toBe("error");
+      expect(second?.getAttribute("aria-busy")).toBeNull();
+      expect(second?.textContent).toContain("Second-->Two");
+    });
+
+    await act(async () => {
+      resolveFirst({ svg: "<svg><text>First Ready</text></svg>" });
+    });
+
+    await waitFor(() => {
+      const figures = container.querySelectorAll("[data-kitze-md-mermaid]");
+      expect(figures[0]?.getAttribute("data-kitze-md-mermaid-state")).toBe(
+        "ready",
+      );
+    });
+  });
+
+  it("enters error state instead of infinite loading when Mermaid returns empty or non-SVG output", async () => {
+    const loadEmpty = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({ svg: "" }),
+    }));
+    const loadNonSvg = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({ svg: "<div>not an svg</div>" }),
+    }));
+
+    const { container } = render(
+      <div>
+        <MermaidDiagram code="graph TD\nEmpty-->Out" loadMermaid={loadEmpty} />
+        <MermaidDiagram code="graph TD\nNonSvg-->Out" loadMermaid={loadNonSvg} />
+      </div>,
+    );
+
+    await waitFor(() => {
+      const figures = container.querySelectorAll("[data-kitze-md-mermaid]");
+      expect(figures[0]?.getAttribute("data-kitze-md-mermaid-state")).toBe("error");
+      expect(figures[0]?.getAttribute("aria-busy")).toBeNull();
+      expect(figures[0]?.textContent).toContain("Empty-->Out");
+
+      expect(figures[1]?.getAttribute("data-kitze-md-mermaid-state")).toBe("error");
+      expect(figures[1]?.getAttribute("aria-busy")).toBeNull();
+      expect(figures[1]?.textContent).toContain("NonSvg-->Out");
+    });
+  });
+
+  it("resets lazy activation when code changes or lazy switches from false to true", async () => {
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn(async (_id, src) => ({
+        svg: `<svg><text>${src}</text></svg>`,
+      })),
+    }));
+
+    const { container, rerender } = render(
+      <MermaidDiagram
+        code="graph TD\nFirst-->Diagram"
+        lazy
+        loadMermaid={loadMermaid}
+      />,
+    );
+
+    expect(loadMermaid).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Render Mermaid diagram" }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(
+        container
+          .querySelector("[data-kitze-md-mermaid]")
+          ?.getAttribute("data-kitze-md-mermaid-state"),
+      ).toBe("ready");
+    });
+    expect(loadMermaid).toHaveBeenCalledTimes(1);
+
+    // Replacing `code` while lazy must return to idle and not auto-render.
+    rerender(
+      <MermaidDiagram
+        code="graph TD\nSecond-->Diagram"
+        lazy
+        loadMermaid={loadMermaid}
+      />,
+    );
+
+    expect(
+      container
+        .querySelector("[data-kitze-md-mermaid]")
+        ?.getAttribute("data-kitze-md-mermaid-state"),
+    ).toBe("idle");
+    expect(loadMermaid).toHaveBeenCalledTimes(1);
+
+    // Switching eager -> lazy must also require explicit click.
+    rerender(
+      <MermaidDiagram
+        code="graph TD\nThird-->Diagram"
+        lazy={false}
+        loadMermaid={loadMermaid}
+      />,
+    );
+    await waitFor(() => {
+      expect(
+        container
+          .querySelector("[data-kitze-md-mermaid]")
+          ?.getAttribute("data-kitze-md-mermaid-state"),
+      ).toBe("ready");
+    });
+    expect(loadMermaid).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <MermaidDiagram
+        code="graph TD\nThird-->Diagram"
+        lazy
+        loadMermaid={loadMermaid}
+      />,
+    );
+    expect(
+      container
+        .querySelector("[data-kitze-md-mermaid]")
+        ?.getAttribute("data-kitze-md-mermaid-state"),
+    ).toBe("idle");
+  });
+
+  it("hydrates cleanly without SSR mismatch on dark documents and updates to dark theme", async () => {
+    const loadMermaid = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({
+        svg: "<svg><text>Hydrated</text></svg>",
+      }),
+    }));
+
+    // Simulate SSR (server snapshot uses "light" for theme="auto").
+    const html = renderToString(
+      <MermaidDiagram
+        code="graph TD\nA-->B"
+        theme="auto"
+        lazy
+        loadMermaid={loadMermaid}
+      />,
+    );
+    expect(html).toContain('data-kitze-md-mermaid-theme="light"');
+
+    // Client document is already in dark mode before hydration.
+    document.documentElement.classList.add("dark");
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    document.body.appendChild(host);
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    try {
+      await act(async () => {
+        root = hydrateRoot(
+          host,
+          <MermaidDiagram
+            code="graph TD\nA-->B"
+            theme="auto"
+            lazy
+            loadMermaid={loadMermaid}
+          />,
+        );
+      });
+
+      await waitFor(() => {
+        const figure = host.querySelector("[data-kitze-md-mermaid]");
+        expect(figure?.getAttribute("data-kitze-md-mermaid-theme")).toBe("dark");
+      });
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("distinguishes unresolved mermaid from network chunk errors and transitive missing deps", async () => {
+    const captureError = async (fn: () => Promise<unknown>): Promise<Error> => {
+      try {
+        await fn();
+      } catch (err) {
+        return err as Error;
+      }
+      throw new Error("Expected promise to reject");
+    };
+
+    // 1. Network/chunk-loading failure must NOT be misclassified as missing dependency.
+    vi.resetModules();
+    vi.doMock("mermaid", () => {
+      throw new TypeError(
+        "Failed to fetch dynamically imported module: https://cdn.example.com/assets/mermaid-abc123.js",
+      );
+    });
+    try {
+      const { defaultLoadMermaid, MermaidNotInstalledError: MissingErr } =
+        await import("../mermaid-runtime");
+      const err = await captureError(() => defaultLoadMermaid());
+      expect(err).not.toBeInstanceOf(MissingErr);
+      const underlying = (err.cause instanceof Error ? err.cause : err);
+      expect(underlying.message).toMatch(
+        /Failed to fetch dynamically imported module/,
+      );
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
+    }
+
+    // 2. Missing transitive dependency inside mermaid must NOT be misclassified as mermaid not installed.
+    vi.resetModules();
+    vi.doMock("mermaid", () => {
+      const err = new Error(
+        "Cannot find package 'd3' imported from '/app/node_modules/mermaid/dist/mermaid.mjs'",
+      ) as Error & { code?: string };
+      err.code = "ERR_MODULE_NOT_FOUND";
+      throw err;
+    });
+    try {
+      const { defaultLoadMermaid, MermaidNotInstalledError: MissingErr } =
+        await import("../mermaid-runtime");
+      const err = await captureError(() => defaultLoadMermaid());
+      expect(err).not.toBeInstanceOf(MissingErr);
+      const underlying = (err.cause instanceof Error ? err.cause : err);
+      expect(underlying.message).toMatch(/Cannot find package 'd3'/);
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
+    }
+
+    // 3. Unresolved browser module specifier for "mermaid" IS classified as MermaidNotInstalledError.
+    vi.resetModules();
+    vi.doMock("mermaid", () => {
+      throw new TypeError('Failed to resolve module specifier "mermaid"');
+    });
+    try {
+      const { defaultLoadMermaid, MermaidNotInstalledError: MissingErr } =
+        await import("../mermaid-runtime");
+      await expect(defaultLoadMermaid()).rejects.toBeInstanceOf(MissingErr);
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
+    }
+  });
+
+  it("applies validated theme presentation attributes to Mermaid flowcharts and sequence diagrams after stripping <style>", async () => {
+    const flowchartSvg = [
+      '<svg viewBox="0 0 200 100">',
+      "<style>.flowchart-link{stroke:red;fill:none;} .node rect{fill:yellow;}</style>",
+      '<g class="edgePaths"><path class="flowchart-link edge-pattern-solid" d="M10,10 L100,10" /></g>',
+      '<g class="node"><rect class="basic label-container" width="80" height="40" /><text>Node A</text></g>',
+      "</svg>",
+    ].join("");
+
+    const sequenceSvg = [
+      '<svg viewBox="0 0 200 100">',
+      "<style>.actor{fill:blue;} .messageLine0{stroke:green;}</style>",
+      '<rect class="actor" width="60" height="30" />',
+      '<text class="actor"><tspan>Alice</tspan></text>',
+      '<line class="messageLine0" x1="10" y1="50" x2="150" y2="50" />',
+      "</svg>",
+    ].join("");
+
+    const loadFlow = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({ svg: flowchartSvg }),
+    }));
+    const loadSeq = vi.fn(async (): Promise<MermaidApi> => ({
+      initialize: vi.fn(),
+      render: vi.fn().mockResolvedValue({ svg: sequenceSvg }),
+    }));
+
+    const { container } = render(
+      <div>
+        <MermaidDiagram code="graph TD\nA-->B" theme="dark" loadMermaid={loadFlow} />
+        <MermaidDiagram code="sequenceDiagram\nAlice->>Bob: Hi" theme="light" loadMermaid={loadSeq} />
+      </div>,
+    );
+
+    await waitFor(() => {
+      const figures = container.querySelectorAll("[data-kitze-md-mermaid]");
+      expect(figures[0]?.getAttribute("data-kitze-md-mermaid-state")).toBe("ready");
+      expect(figures[1]?.getAttribute("data-kitze-md-mermaid-state")).toBe("ready");
+    });
+
+    const flowFigure = container.querySelectorAll("[data-kitze-md-mermaid]")[0]!;
+    expect(flowFigure.querySelector("style")).toBeNull();
+    const edgePath = flowFigure.querySelector("path.flowchart-link");
+    expect(edgePath?.getAttribute("fill")).toBe("none");
+    expect(edgePath?.getAttribute("stroke")).toBe("#a1a1aa");
+    const nodeRect = flowFigure.querySelector(".node rect");
+    expect(nodeRect?.getAttribute("fill")).toBe("#27272a");
+    expect(nodeRect?.getAttribute("stroke")).toBe("#71717a");
+    const flowText = flowFigure.querySelector("text");
+    expect(flowText?.getAttribute("fill")).toBe("#f4f4f5");
+
+    const seqFigure = container.querySelectorAll("[data-kitze-md-mermaid]")[1]!;
+    expect(seqFigure.querySelector("style")).toBeNull();
+    const actorRect = seqFigure.querySelector("rect.actor");
+    expect(actorRect?.getAttribute("fill")).toBe("#f4f4f5");
+    expect(actorRect?.getAttribute("stroke")).toBe("#a1a1aa");
+    const msgLine = seqFigure.querySelector("line.messageLine0");
+    expect(msgLine?.getAttribute("stroke")).toBe("#52525b");
+    const actorTspan = seqFigure.querySelector("text.actor tspan");
+    expect(actorTspan?.getAttribute("fill")).toBe("#18181b");
+  });
+
+  it("recognizes structural MermaidBudgetExceededError across bundle boundaries", async () => {
+    const crossRealmBudgetErr = Object.assign(
+      new Error("Mermaid render budget exceeded (limit: 0)."),
+      {
+        name: "MermaidBudgetExceededError",
+        code: "BUDGET_EXCEEDED",
+        limit: 0,
+        actual: 1,
+      },
+    );
+
+    const queue = {
+      enqueue: vi.fn().mockRejectedValue(crossRealmBudgetErr),
+      getStats: vi.fn(),
+      resetBudget: vi.fn(),
+      clearPending: vi.fn(),
+    };
+
+    const { container } = render(
+      <MermaidDiagram code="graph TD\nA-->B" queue={queue} />,
+    );
+
+    await waitFor(() => {
+      const figure = container.querySelector("[data-kitze-md-mermaid]");
+      expect(figure?.getAttribute("data-kitze-md-mermaid-state")).toBe(
+        "budget-exceeded",
+      );
+    });
   });
 });

@@ -228,6 +228,22 @@ interface PendingJob {
 export function createMermaidRenderQueue(
   options: MermaidRenderQueueOptions = {},
 ): MermaidRenderQueue {
+  if (
+    options.concurrency !== undefined &&
+    !Number.isFinite(options.concurrency)
+  ) {
+    throw new RangeError("concurrency must be a finite number");
+  }
+  if (options.maxRenders !== undefined && Number.isNaN(options.maxRenders)) {
+    throw new RangeError("maxRenders must not be NaN");
+  }
+  if (
+    options.maxSourceLength !== undefined &&
+    Number.isNaN(options.maxSourceLength)
+  ) {
+    throw new RangeError("maxSourceLength must not be NaN");
+  }
+
   const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
   const maxRenders =
     options.maxRenders === undefined
@@ -267,6 +283,15 @@ export function createMermaidRenderQueue(
 
       if (
         enqueueOptions.sourceLength !== undefined &&
+        Number.isNaN(enqueueOptions.sourceLength)
+      ) {
+        return Promise.reject(
+          new RangeError("sourceLength must not be NaN"),
+        );
+      }
+
+      if (
+        enqueueOptions.sourceLength !== undefined &&
         enqueueOptions.sourceLength > maxSourceLength
       ) {
         return Promise.reject(
@@ -292,26 +317,42 @@ export function createMermaidRenderQueue(
 
       return new Promise<T>((resolve, reject) => {
         let settled = false;
-        let started = false;
+        let dispatched = false;
+        let invoked = false;
+        let slotReleased = false;
         const jobController = new AbortController();
+
+        const cleanup = () => {
+          externalSignal?.removeEventListener("abort", onExternalAbort);
+        };
+
+        const releaseSlot = () => {
+          if (slotReleased) {
+            return;
+          }
+          slotReleased = true;
+          active = Math.max(0, active - 1);
+          cleanup();
+          pump();
+        };
 
         const onExternalAbort = () => {
           const abortErr = createAbortError(externalSignal);
           jobController.abort(abortErr);
-          if (!started && !settled) {
+          if (!invoked && !settled) {
             settled = true;
             reserved = Math.max(0, reserved - 1);
-            const idx = queue.indexOf(job);
-            if (idx !== -1) {
-              queue.splice(idx, 1);
+            if (!dispatched) {
+              const idx = queue.indexOf(job);
+              if (idx !== -1) {
+                queue.splice(idx, 1);
+              }
+              cleanup();
+            } else {
+              releaseSlot();
             }
-            cleanup();
             reject(abortErr);
           }
-        };
-
-        const cleanup = () => {
-          externalSignal?.removeEventListener("abort", onExternalAbort);
         };
 
         externalSignal?.addEventListener("abort", onExternalAbort, {
@@ -341,33 +382,50 @@ export function createMermaidRenderQueue(
               return;
             }
 
-            started = true;
+            dispatched = true;
             active += 1;
-            totalStarted += 1;
 
             Promise.resolve()
-              .then(() => task(jobController.signal))
+              .then(() => {
+                if (settled) {
+                  return;
+                }
+                if (externalSignal?.aborted) {
+                  settled = true;
+                  reserved = Math.max(0, reserved - 1);
+                  const abortErr = createAbortError(externalSignal);
+                  jobController.abort(abortErr);
+                  releaseSlot();
+                  reject(abortErr);
+                  return;
+                }
+
+                invoked = true;
+                totalStarted += 1;
+                return task(jobController.signal);
+              })
               .then(
                 (value) => {
                   if (!settled) {
                     settled = true;
                     completed += 1;
-                    resolve(value);
+                    releaseSlot();
+                    resolve(value as T);
+                  } else if (dispatched && !slotReleased) {
+                    releaseSlot();
                   }
                 },
                 (err: unknown) => {
                   if (!settled) {
                     settled = true;
                     rejected += 1;
+                    releaseSlot();
                     reject(err);
+                  } else if (dispatched && !slotReleased) {
+                    releaseSlot();
                   }
                 },
-              )
-              .finally(() => {
-                active = Math.max(0, active - 1);
-                cleanup();
-                pump();
-              });
+              );
           },
         };
 
